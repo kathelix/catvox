@@ -14,6 +14,8 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 cd "${REPO_ROOT}"
 
 ENVIRONMENT="${CATVOX_ENVIRONMENT:?CATVOX_ENVIRONMENT is required}"
+PROJECT_ID="${CATVOX_PROJECT_ID:?CATVOX_PROJECT_ID is required}"
+STATE_BUCKET="${CATVOX_TF_STATE_BUCKET:?CATVOX_TF_STATE_BUCKET is required}"
 ENV_CONFIG="${CATVOX_ENV_CONFIG:-config/environments/${ENVIRONMENT}.xcconfig}"
 REPO="${GITHUB_REPO:-kathelix/catvox}"
 
@@ -32,7 +34,7 @@ if [[ ! -f "$ENV_CONFIG" ]]; then
 fi
 
 # Before the fragment below replaces any value inherited from the shell.
-tier_protected="$(scripts/lib/read-environment-tier.sh "$ENV_CONFIG")"
+tier_protected="$(scripts/lib/read-environment-tier.sh "$ENV_CONFIG" "$ENVIRONMENT" "$PROJECT_ID" "$STATE_BUCKET")"
 
 config_fragment="$(mktemp)"
 trap 'rm -f "$config_fragment"' EXIT

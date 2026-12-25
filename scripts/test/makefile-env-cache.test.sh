@@ -188,7 +188,8 @@ done
 
 write_tier_config() {  # one tier assignment per argument
   local value
-  printf 'CATVOX_PROJECT_ID = proj\nCATVOX_GCP_WIF_GITHUB_REF = refs/heads/main\n' > "$tier_cfg"
+  printf '%s\n' 'CATVOX_ENVIRONMENT = tiertest' 'CATVOX_PROJECT_ID = proj' \
+    'CATVOX_TF_STATE_BUCKET = catvox-tf-state-proj' 'CATVOX_GCP_WIF_GITHUB_REF = refs/heads/main' > "$tier_cfg"
   for value in "$@"; do printf 'CATVOX_ENVIRONMENT_PROTECTED = %s\n' "$value" >> "$tier_cfg"; done
 }
 
@@ -208,7 +209,8 @@ expect_tier_refused() {  # $1 = scenario; the rest are extra make arguments
   local scenario="$1" target; shift
   for target in terraform-plan terraform-ci-plan "terraform-apply CONFIRM=apply" terraform-ci-apply \
     "terraform-import ADDRESS=a ID=b" "terraform-destroy CONFIRM=destroy" \
-    "environment-destroy CONFIRM=destroy" configure-github-environment; do
+    "posthog-terraform-destroy CONFIRM=destroy" "environment-destroy CONFIRM=destroy" \
+    configure-github-environment; do
     # shellcheck disable=SC2086 # a target with its own arguments
     if tier_make $target "$@"; then
       note "${scenario}: ${target} was not refused; calls: $(cat "$tier_log")"
@@ -218,7 +220,7 @@ expect_tier_refused() {  # $1 = scenario; the rest are extra make arguments
       note "${scenario}: ${target} ran a tool before refusing: $(cat "$tier_log")"
       return 1
     fi
-    if ! grep -qE 'security tier|CATVOX_ENVIRONMENT_PROTECTED' "${tmpdir}/tier.out"; then
+    if ! grep -qE 'security tier|must be assigned exactly once|CATVOX_ENVIRONMENT_PROTECTED' "${tmpdir}/tier.out"; then
       note "${scenario}: ${target} failed for another reason: $(cat "${tmpdir}/tier.out")"
       return 1
     fi
@@ -294,6 +296,88 @@ case_conflicting_tier_is_refused() {
   TIER_SHELL=true expect_terraform_tier "shell agrees" true || return 1
 }
 
+# The tier covers only the environment, project, and state bucket named in the
+# same xcconfig. A mutable environment's name with a protected project's ID used
+# to pass as mutable: a debug token reached the apply, and destroy skipped the
+# protected gate.
+case_tier_of_another_environment_is_refused() {
+  rm -rf "$tier_cache"
+  write_tier_config false
+  expect_tier_refused "project on the command line" CATVOX_PROJECT_ID=proj-protected || return 1
+  CATVOX_PROJECT_ID=proj-protected expect_tier_refused "project in the shell" || return 1
+  expect_tier_refused "state bucket" CATVOX_TF_STATE_BUCKET=catvox-tf-state-proj-protected \
+    CATVOX_POSTHOG_TF_STATE_BUCKET=catvox-tf-state-proj-protected || return 1
+  if tier_make posthog-terraform-destroy CONFIRM=destroy CATVOX_POSTHOG_TF_STATE_BUCKET=catvox-tf-state-proj-protected \
+    || [[ -s "$tier_log" ]]; then
+    note "PostHog destroy used another state bucket; calls: $(cat "$tier_log")"
+    return 1
+  fi
+  sed -i.bak 's/^CATVOX_ENVIRONMENT = .*/CATVOX_ENVIRONMENT = other/' "$tier_cfg"
+  expect_tier_refused "config of another environment" || return 1
+}
+
+# With nothing to compare against, a match would prove nothing.
+case_unset_project_is_refused() {
+  rm -rf "$tier_cache"
+  write_tier_config false; sed -i.bak '/^CATVOX_PROJECT_ID/d' "$tier_cfg"
+  expect_tier_refused "no project in the config" CATVOX_PROJECT_ID=proj || return 1
+  rm -rf "$tier_cache"
+  write_tier_config false; sed -i.bak 's/^CATVOX_PROJECT_ID = .*/CATVOX_PROJECT_ID = replace-with-project-id/' "$tier_cfg"
+  expect_tier_refused "placeholder project" || return 1
+  rm -rf "$tier_cache"
+  write_tier_config false; echo 'CATVOX_PROJECT_ID = proj-protected' >> "$tier_cfg"
+  expect_tier_refused "two projects" || return 1
+}
+
+# The cache still names the old project; the config, with its old timestamp,
+# already names a new one.
+case_stale_project_cache_is_refused() {
+  rm -rf "$tier_cache"
+  write_tier_config false; expect_terraform_tier "warm the cache" false || return 1
+  touch -r "$tier_cfg" "${tmpdir}/mtime"
+  sed -i.bak 's/^CATVOX_PROJECT_ID = .*/CATVOX_PROJECT_ID = proj-new/' "$tier_cfg"
+  touch -r "${tmpdir}/mtime" "$tier_cfg"
+  expect_tier_refused "stale project" || return 1
+}
+
+case_single_root_destroys_need_the_protected_ack() {
+  local target
+  rm -rf "$tier_cache"
+  write_tier_config true
+  for target in terraform-destroy posthog-terraform-destroy; do
+    for ack in "" other; do
+      if tier_make "$target" CONFIRM=destroy "ALLOW_PROTECTED_DESTROY=$ack" || [[ -s "$tier_log" ]] \
+        || ! grep -q "PROTECTED environment" "${tmpdir}/tier.out"; then
+        note "${target} missed the protected gate (ack '${ack}'); calls: $(cat "$tier_log"); output: $(cat "${tmpdir}/tier.out")"
+        return 1
+      fi
+    done
+    if tier_make "$target" ALLOW_PROTECTED_DESTROY=tiertest || [[ -s "$tier_log" ]]; then
+      note "${target} ran without CONFIRM=destroy; calls: $(cat "$tier_log")"
+      return 1
+    fi
+    if ! tier_make "$target" CONFIRM=destroy ALLOW_PROTECTED_DESTROY=tiertest || ! grep -q '^terraform destroy ' "$tier_log"; then
+      note "${target} refused a matching ack; output: $(cat "${tmpdir}/tier.out")"
+      return 1
+    fi
+  done
+  # environment-destroy hands the ack to both nested makes. The run then fails at
+  # the last step, because the gcloud stand-in never reports a bucket as gone.
+  tier_make environment-destroy CONFIRM=destroy ALLOW_PROTECTED_DESTROY=tiertest
+  if [[ "$(grep -c '^terraform destroy ' "$tier_log")" != 2 ]]; then
+    note "environment-destroy did not reach both Terraform destroys; calls: $(cat "$tier_log"); output: $(cat "${tmpdir}/tier.out")"
+    return 1
+  fi
+  rm -rf "$tier_cache"
+  write_tier_config false
+  for target in terraform-destroy posthog-terraform-destroy; do
+    if ! tier_make "$target" CONFIRM=destroy || ! grep -q '^terraform destroy ' "$tier_log"; then
+      note "${target} refused a mutable environment; output: $(cat "${tmpdir}/tier.out")"
+      return 1
+    fi
+  done
+}
+
 # scripts/smoke.mjs builds its own TF_VAR_* set and no CI job runs it, so a
 # variable added only to the Makefile would first fail at a protected smoke.
 case_smoke_passes_the_same_terraform_variables() {
@@ -318,6 +402,10 @@ run_case uncertain_tier_is_refused
 run_case stale_tier_cache_without_config_is_refused
 run_case stale_tier_cache_with_preserved_mtime_is_ignored
 run_case conflicting_tier_is_refused
+run_case tier_of_another_environment_is_refused
+run_case unset_project_is_refused
+run_case stale_project_cache_is_refused
+run_case single_root_destroys_need_the_protected_ack
 run_case smoke_passes_the_same_terraform_variables
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"

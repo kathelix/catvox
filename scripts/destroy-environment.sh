@@ -16,7 +16,8 @@
 #                                        CATVOX_ENVIRONMENT, when the environment
 #                                        is protected (CATVOX_ENVIRONMENT_PROTECTED=true).
 #   The tier is read from the xcconfig (scripts/lib/read-environment-tier.sh);
-#   an environment whose tier is not certain is refused outright.
+#   an environment whose tier is not certain is refused outright, and so is a
+#   project or state bucket that is not the one in that xcconfig.
 #
 # Order matters and is load-bearing:
 #   1. empty the force_destroy=false raw-videos bucket so Terraform can delete it;
@@ -70,8 +71,9 @@ if [[ "$CONFIRM" != "destroy" ]]; then
   exit 1
 fi
 # Read from the xcconfig, before step 1 empties the videos bucket. A tier that is
-# undeclared, ambiguous, or contradicted by the shell stops the run here.
-PROTECTED="$(scripts/lib/read-environment-tier.sh "$ENV_CONFIG")" || {
+# undeclared, ambiguous, or contradicted by the shell stops the run here, and so
+# does another environment's project or state bucket.
+PROTECTED="$(scripts/lib/read-environment-tier.sh "$ENV_CONFIG" "$ENVIRONMENT" "$PROJECT_ID" "$STATE_BUCKET")" || {
   echo "Refusing to destroy '${ENVIRONMENT}': its security tier is not certain." >&2
   exit 1
 }
@@ -150,6 +152,8 @@ make terraform-destroy CONFIRM=destroy \
   CATVOX_ENVIRONMENT="$ENVIRONMENT" \
   CATVOX_ENV_CONFIG="$ENV_CONFIG" \
   CATVOX_PROJECT_ID="$PROJECT_ID" \
+  CATVOX_TF_STATE_BUCKET="$STATE_BUCKET" \
+  ALLOW_PROTECTED_DESTROY="$ALLOW_PROTECTED_DESTROY" \
   CATVOX_TF_VARS_FILE="$TFVARS_FILE"
 
 # 3 — PostHog Terraform destroy. Gate on whether PostHog state actually exists
@@ -170,7 +174,10 @@ if posthog_ls="$(gcloud storage ls "$posthog_glob" 2>&1)"; then
   echo "  PostHog state present — destroying (a failure aborts before the state bucket is deleted)"
   make posthog-terraform-destroy CONFIRM=destroy \
     CATVOX_ENVIRONMENT="$ENVIRONMENT" \
-    CATVOX_PROJECT_ID="$PROJECT_ID"
+    CATVOX_ENV_CONFIG="$ENV_CONFIG" \
+    CATVOX_PROJECT_ID="$PROJECT_ID" \
+    CATVOX_POSTHOG_TF_STATE_BUCKET="$STATE_BUCKET" \
+    ALLOW_PROTECTED_DESTROY="$ALLOW_PROTECTED_DESTROY"
 elif printf '%s' "$posthog_ls" | grep -qiE 'matched no objects|not found|does not exist'; then
   echo "  no PostHog state under ${posthog_glob}; skipping"
 else

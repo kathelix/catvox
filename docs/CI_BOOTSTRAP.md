@@ -115,7 +115,7 @@ authentication for the whole environment until an operator-local
    environment).
 3. For a protected environment, create a separate protected GitHub Environment
    (named to match the environment) with required reviewers.
-4. Keep repository-level cloud secrets empty or legacy-only; active cloud deploy
-   secrets should live on GitHub Environments.
+4. Store cloud and deploy secrets on GitHub Environments. Never create one at
+   repository level under a name that a workflow reads (see above).
 5. Do not store GCP service account keys in GitHub, locally, or in Terraform
    variables.

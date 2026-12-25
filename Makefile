@@ -87,8 +87,10 @@ CATVOX_POSTHOG_TF_INIT_FLAGS ?= -reconfigure
 # Environment security tier (ADR-0026), as a command substitution for recipes.
 # Never use $(CATVOX_ENVIRONMENT_PROTECTED): it can hold a cached, inherited, or
 # duplicate value. The script reads the xcconfig itself and prints nothing when
-# the tier is not certain, which Terraform refuses.
-catvox_environment_tier = $$("$(CURDIR)/scripts/lib/read-environment-tier.sh" "$(CATVOX_ENV_CONFIG)")
+# the tier is not certain, or the environment, project, or state bucket this run
+# would use is not the one in that file. Terraform refuses an empty tier.
+catvox_tier_for_bucket = $$("$(CURDIR)/scripts/lib/read-environment-tier.sh" "$(CATVOX_ENV_CONFIG)" "$(CATVOX_ENVIRONMENT)" "$(CATVOX_PROJECT_ID)" "$(1)")
+catvox_environment_tier = $(call catvox_tier_for_bucket,$(CATVOX_TF_STATE_BUCKET))
 
 catvox_tf_vars_rel = $(patsubst terraform/core/%,%,$(CATVOX_TF_VARS_FILE))
 catvox_tf_backend_args = -backend-config="bucket=$(CATVOX_TF_STATE_BUCKET)" -backend-config="prefix=$(CATVOX_TF_STATE_PREFIX)"
@@ -103,6 +105,22 @@ catvox_posthog_tf_env_args = TF_VAR_environment_name="$(CATVOX_ENVIRONMENT)" TF_
 define catvox_require_env_path
 	@if [[ -n "$($(1))" && "$$(basename "$($(1))" "$(2)")" != "$(CATVOX_ENVIRONMENT)" ]]; then \
 		printf '%s basename must match CATVOX_ENVIRONMENT (%s): %s\n' "$(1)" "$(CATVOX_ENVIRONMENT)" "$($(1))" >&2; \
+		exit 1; \
+	fi
+endef
+
+# The destroy gate for one Terraform root, before any tool runs: CONFIRM=destroy,
+# plus ALLOW_PROTECTED_DESTROY=<env> on a protected environment. The same rule as
+# scripts/destroy-environment.sh, whose nested makes pass both on.
+# $(1) = target, $(2) = the state bucket it destroys from.
+define catvox_require_destroy_ack
+	@if [[ "$(CONFIRM)" != "destroy" ]]; then \
+		printf 'Refusing to run %s. Re-run as: make %s CONFIRM=destroy\n' "$(1)" "$(1)" >&2; \
+		exit 1; \
+	fi; \
+	tier="$(call catvox_tier_for_bucket,$(2))" || exit 1; \
+	if [[ "$$tier" != "false" && "$(ALLOW_PROTECTED_DESTROY)" != "$(CATVOX_ENVIRONMENT)" ]]; then \
+		printf '%s is a PROTECTED environment. Refusing to run %s without ALLOW_PROTECTED_DESTROY=%s.\n' "$(CATVOX_ENVIRONMENT)" "$(1)" "$(CATVOX_ENVIRONMENT)" >&2; \
 		exit 1; \
 	fi
 endef
@@ -418,7 +436,7 @@ terraform-check-env-paths:
 # Stops a target before Terraform, or anything else, runs when the tier is not
 # certain.
 check-environment-tier:
-	@scripts/lib/read-environment-tier.sh "$(CATVOX_ENV_CONFIG)" >/dev/null
+	@tier="$(catvox_environment_tier)"
 
 terraform-init: terraform-check-env-paths
 	@cd terraform/core && terraform init $(CATVOX_TF_INIT_FLAGS) $(catvox_tf_backend_args)
@@ -471,13 +489,10 @@ terraform-import: terraform-check-env-paths check-environment-tier
 	@cd terraform/core && $(catvox_tf_env_args) GOOGLE_CLOUD_QUOTA_PROJECT="$(CATVOX_PROJECT_ID)" terraform import -no-color $(catvox_tf_var_file_arg) "$(ADDRESS)" "$(ID)"
 
 # Destroy the core Terraform-managed resources for an environment. Gated on
-# CONFIRM=destroy. Invoked by scripts/destroy-environment.sh after its own safety
+# CONFIRM=destroy, plus ALLOW_PROTECTED_DESTROY=<env> when protected. Invoked by scripts/destroy-environment.sh after its own safety
 # checks; the iOS app honours its deletion_policy (ABANDON/DELETE) here.
-terraform-destroy: terraform-check-env-paths check-environment-tier
-	@if [[ "$(CONFIRM)" != "destroy" ]]; then \
-		printf 'Refusing to run Terraform destroy. Re-run as: make terraform-destroy CONFIRM=destroy\n' >&2; \
-		exit 1; \
-	fi
+terraform-destroy: terraform-check-env-paths
+	$(call catvox_require_destroy_ack,terraform-destroy,$(CATVOX_TF_STATE_BUCKET))
 	@cd terraform/core && $(catvox_tf_env_args) GOOGLE_CLOUD_QUOTA_PROJECT="$(CATVOX_PROJECT_ID)" terraform init $(CATVOX_TF_INIT_FLAGS) $(catvox_tf_backend_args)
 	@cd terraform/core && $(catvox_tf_env_args) GOOGLE_CLOUD_QUOTA_PROJECT="$(CATVOX_PROJECT_ID)" terraform destroy -auto-approve -no-color $(catvox_tf_var_file_arg)
 
@@ -523,18 +538,17 @@ posthog-terraform-ci-apply: posthog-terraform-check-env-paths
 posthog-environment-provision:
 	@CATVOX_ENVIRONMENT="$(CATVOX_ENVIRONMENT)" \
 	 CATVOX_ENV_CONFIG="$(CATVOX_ENV_CONFIG)" \
+	 CATVOX_PROJECT_ID="$(CATVOX_PROJECT_ID)" \
+	 CATVOX_TF_STATE_BUCKET="$(CATVOX_TF_STATE_BUCKET)" \
 	 GITHUB_ENVIRONMENT_REVIEWERS="$(GITHUB_ENVIRONMENT_REVIEWERS)" \
 	 POSTHOG_API_KEY="$(POSTHOG_API_KEY)" \
 	 ./scripts/provision-posthog-environment.sh
 
 # Destroy the PostHog Terraform resources for an environment. Gated on
-# CONFIRM=destroy. Tolerant of an empty/uninitialised root during first
+# CONFIRM=destroy, plus ALLOW_PROTECTED_DESTROY=<env> when protected. Tolerant of an empty/uninitialised root during first
 # bootstrap or after a previous teardown.
 posthog-terraform-destroy: posthog-terraform-check-env-paths
-	@if [[ "$(CONFIRM)" != "destroy" ]]; then \
-		printf 'Refusing to run PostHog Terraform destroy. Re-run as: make posthog-terraform-destroy CONFIRM=destroy\n' >&2; \
-		exit 1; \
-	fi
+	$(call catvox_require_destroy_ack,posthog-terraform-destroy,$(CATVOX_POSTHOG_TF_STATE_BUCKET))
 	@cd terraform/posthog && terraform init $(CATVOX_POSTHOG_TF_INIT_FLAGS) $(catvox_posthog_tf_backend_args)
 	@cd terraform/posthog && $(catvox_posthog_tf_env_args) terraform destroy -auto-approve -no-color $(catvox_posthog_tf_var_file_arg)
 

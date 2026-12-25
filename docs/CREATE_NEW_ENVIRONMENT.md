@@ -158,7 +158,18 @@ Pick explicit values before running the script:
 
 ## Automated Creation
 
-From the repository root:
+First create `config/environments/<env>.xcconfig` from the mapping in
+[Committed Environment Config](#committed-environment-config), with
+`replace-with-*` for the values that do not exist yet. Four keys must already be
+real, because the script refuses to run when they are missing or differ from the
+values passed to it:
+
+- `CATVOX_ENVIRONMENT`
+- `CATVOX_ENVIRONMENT_PROTECTED`
+- `CATVOX_PROJECT_ID`
+- `CATVOX_TF_STATE_BUCKET`
+
+Then, from the repository root:
 
 ```bash
 CATVOX_ENVIRONMENT=<env> \
@@ -345,10 +356,12 @@ Environment Model section of `docs/TRD.md` (ADR-0025).
 
 **Environment security tier (`CATVOX_ENVIRONMENT_PROTECTED`).** `true` for protected
 environments, `false` for mutable. Set it before the first `make environment-create`:
-that script, `make environment-destroy`, and every Terraform plan or apply refuse an
-environment that does not assign it exactly once. A value exported in the shell never
-overrides the file; one that contradicts it is refused. Terraform also refuses an App
-Check debug token on a protected environment. `make ios-validate-env-config-structure` (via
+that script, `make environment-destroy`, and every core Terraform plan, apply, import,
+or destroy refuse an environment that does not assign it exactly once. A value exported
+in the shell never overrides the file; one that contradicts it is refused. The tier
+covers only the `CATVOX_ENVIRONMENT`, `CATVOX_PROJECT_ID`, and `CATVOX_TF_STATE_BUCKET`
+in the same file, so a run that would use any other is refused too. Terraform also
+refuses an App Check debug token on a protected environment. `make ios-validate-env-config-structure` (via
 `scripts/validate-environment-config.mjs`) enforces the protected invariants; the
 full mutable-vs-protected difference table is in the Environment Model section of
 `docs/TRD.md` (ADR-0026). Validation and smoke are environment-agnostic — run them
@@ -530,6 +543,9 @@ GCP-admin credentials.
   Firebase app and Firestore.
 - **Why not CI:** the CI service account has no `workloadIdentityPoolAdmin`
   (see `docs/CI_BOOTSTRAP.md`).
+- **The xcconfig comes first.** `config/environments/$ENV.xcconfig` must already
+  name this environment, its tier, its project ID, and its state bucket (see
+  Automated Creation).
 - **Leave PostHog and Functions off** here; steps 3 and 4 do them.
 - **The run is expected to stop** right after the apply on a brand-new
   environment. The plist export validates the new plist against the xcconfig,
@@ -741,7 +757,10 @@ Environment-agnostic and config-gated:
 Without `CONFIRM=destroy` it refuses; a protected environment additionally
 refuses unless `ALLOW_PROTECTED_DESTROY` exactly equals the environment name, so
 a protected environment is safe by construction. An environment whose tier is not
-certain is refused too, before anything is deleted.
+certain is refused too, before anything is deleted, and so is a project ID or state
+bucket that is not the one in the environment's xcconfig. `make terraform-destroy` and
+`make posthog-terraform-destroy`, which destroy one Terraform root each, apply the same
+gate.
 
 What it does, in order (the order is load-bearing):
 

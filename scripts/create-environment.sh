@@ -23,7 +23,10 @@
 #     tfvars file) is refused unless config/environments/<env>.xcconfig sets
 #     CATVOX_ENVIRONMENT_PROTECTED = false;
 #   - that xcconfig must declare the tier exactly once, true or false, even
-#     without a token, and a value in the shell must not contradict it;
+#     without a token, and a value in the shell must not contradict it. It must
+#     also name the CATVOX_ENVIRONMENT, CATVOX_PROJECT_ID, and
+#     CATVOX_TF_STATE_BUCKET of this run, so that a wrong environment name cannot
+#     lend another environment's tier to this project;
 #   - an existing terraform/core/env/<env>.tfvars is kept as-is, so a supplied
 #     ALERT_EMAIL or APP_CHECK_DEBUG_TOKEN that differs from it is refused
 #     rather than silently ignored; the file must be in the plain one-line form
@@ -379,7 +382,7 @@ require_value BILLING_ACCOUNT_ID "${BILLING_ACCOUNT_ID}"
 # Security tier. Every run needs it, with or without a token: Terraform has no
 # default for it, and the plan that would refuse runs only after the cloud
 # bootstrap.
-TIER_PROTECTED="$("${SCRIPT_DIR}/lib/read-environment-tier.sh" "${ENV_CONFIG}")" || {
+TIER_PROTECTED="$("${SCRIPT_DIR}/lib/read-environment-tier.sh" "${ENV_CONFIG}" "${ENVIRONMENT}" "${PROJECT_ID}" "${STATE_BUCKET}")" || {
   echo "Refusing to create '${ENVIRONMENT}': its security tier is not certain." >&2
   exit 1
 }

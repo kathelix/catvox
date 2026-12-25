@@ -219,7 +219,7 @@ resource "google_firebase_app_check_debug_token" "ios_dev" {
   lifecycle {
     precondition {
       condition     = var.environment_protected == "false"
-      error_message = "Refusing to register an App Check debug token: ${var.environment_name} is a protected environment. Remove app_check_debug_token from its tfvars file and TF_VAR_APP_CHECK_DEBUG_TOKEN from its GitHub Environment secrets."
+      error_message = "Refusing to register an App Check debug token: ${var.environment_name} is a protected environment. Remove app_check_debug_token from its tfvars file, TF_VAR_app_check_debug_token from the shell, and TF_VAR_APP_CHECK_DEBUG_TOKEN from its GitHub Environment secrets."
     }
   }
 }

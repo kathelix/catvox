@@ -91,7 +91,7 @@ PATH_NOGH="$SANDBOX/nogh"
 CFG="$SANDBOX/sbx.xcconfig"
 tier_config() {
   local value
-  echo "CATVOX_ENVIRONMENT = sbx" > "$CFG"
+  printf '%s\n' "CATVOX_ENVIRONMENT = sbx" "CATVOX_PROJECT_ID = proj" "CATVOX_TF_STATE_BUCKET = catvox-tf-state-proj" > "$CFG"
   for value in "$@"; do echo "CATVOX_ENVIRONMENT_PROTECTED = $value" >> "$CFG"; done
 }
 tier_config false
@@ -256,5 +256,14 @@ tier_config "" true;    assert_tier_refused "blank then true"
 tier_config true;       assert_tier_refused "shell says false" CATVOX_ENVIRONMENT_PROTECTED=false
 rm -f "$CFG";           assert_tier_refused "no xcconfig"
 ok "refuses an environment whose tier is not certain, before touching anything"
+
+# 18. A mutable environment's name with another environment's project or state
+# bucket -> refuse. The tier read is not that project's, so the protected gate
+# would be skipped for whatever is destroyed.
+tier_config false
+assert_tier_refused "another project" CATVOX_PROJECT_ID=proj-protected
+assert_tier_refused "another state bucket" CATVOX_TF_STATE_BUCKET=catvox-tf-state-proj-protected
+assert_tier_refused "another environment's name" CATVOX_ENVIRONMENT=other
+ok "refuses a project, state bucket, or name that is not the one in the xcconfig"
 
 echo "PASS ($pass cases)"

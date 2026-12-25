@@ -171,7 +171,7 @@ chmod +x "$BIN/gcloud" "$BIN/firebase" "$BIN/terraform" "$BIN/node" "$BIN/make"
 # ("absent" omits the key) and no tfvars file.
 reset() {
   {
-    echo "CATVOX_ENVIRONMENT = sbx"
+    printf '%s\n' "CATVOX_ENVIRONMENT = sbx" "CATVOX_PROJECT_ID = proj" "CATVOX_TF_STATE_BUCKET = catvox-tf-state-proj"
     if [[ "$1" != "absent" ]]; then echo "CATVOX_ENVIRONMENT_PROTECTED = $1"; fi
   } > "$CFG"
   rm -rf "$(dirname "$TFVARS")"
@@ -348,7 +348,7 @@ ok "protected environment without a debug token proceeds (tfvars token = null)"
 assert_tier_refused() {  # $1 = expected reason; trailing KEY=val overrides
   local reason="$1"; shift
   if run "$@"; then fail "C12 expected refusal: $reason"; fi
-  assert_refused_before_cloud C12 "Refusing to create 'sbx': its security tier is not certain."
+  assert_refused_before_cloud C12 "its security tier is not certain."
   assert_refused_before_cloud C12 "$reason"
   if run "$@" APP_CHECK_DEBUG_TOKEN="$TOKEN"; then fail "C12 expected refusal with a token: $reason"; fi
   assert_refused_before_cloud C12 "$reason"
@@ -361,6 +361,17 @@ reset false;  echo "CATVOX_ENVIRONMENT_PROTECTED =" >> "$CFG";       assert_tier
 reset true;   assert_tier_refused "is 'false' in the shell" CATVOX_ENVIRONMENT_PROTECTED=false
 rm -f "$CFG"; assert_tier_refused "does not exist"
 ok "refuses an environment whose tier is not certain, before any cloud call"
+
+# 13. A mutable environment's name with a new protected project's ID -> refuse.
+# It used to register the mutable environment's token on the protected project.
+reset false
+assert_tier_refused "CATVOX_PROJECT_ID is 'proj-protected' for this run, but 'proj'" CATVOX_PROJECT_ID=proj-protected
+assert_tier_refused "CATVOX_TF_STATE_BUCKET is 'other' for this run" CATVOX_TF_STATE_BUCKET=other
+assert_tier_refused "CATVOX_ENVIRONMENT is 'other' for this run" CATVOX_ENVIRONMENT=other
+reset false; sed -i.bak '/^CATVOX_PROJECT_ID/d' "$CFG"; assert_tier_refused "CATVOX_PROJECT_ID is not set in"
+reset false; sed -i.bak 's/^CATVOX_PROJECT_ID = .*/CATVOX_PROJECT_ID = <project-id>/' "$CFG"; assert_tier_refused "CATVOX_PROJECT_ID is not set in"
+reset false; echo "CATVOX_PROJECT_ID = proj-protected" >> "$CFG"; assert_tier_refused "CATVOX_PROJECT_ID must be assigned exactly once"
+ok "refuses a project, state bucket, or name that is not the one in the xcconfig"
 
 # 14. Protected environment whose existing tfvars already holds a token (none
 # supplied) -> refuse: the Makefile would apply that file.
