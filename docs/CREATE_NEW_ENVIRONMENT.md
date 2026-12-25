@@ -748,6 +748,22 @@ script-created Terraform-state and Cloud Functions source buckets, and the
 GitHub Environment. Deleting the whole project and rotating to a fresh one for a
 new create/destroy cycle is a separate capability (#111).
 
+First clear two variables. If either is set in your shell, the teardown uses it instead
+of its normal value, and `docs/CUTOVER_AND_ROLLBACK.md` has you export the first:
+
+```bash
+unset CATVOX_FUNCTION_REGION GITHUB_REPO
+```
+
+The teardown does not check that either value is the right one. With a wrong one it
+acts on the wrong target, leaves this environment's own behind, and still reports
+success:
+
+- **Another repository you can see:** it deletes that repository's `<env>` GitHub
+  Environment and its secrets, if there is one and you may administer it (#210).
+- **A wrong region:** it deletes the project's Cloud Functions sources bucket for that
+  region, if there is one.
+
 Environment-agnostic and config-gated:
 
 | Tier | Command |
@@ -762,6 +778,16 @@ certain is refused too, before anything is deleted, and so is a project ID or st
 bucket that is not the one in the environment's xcconfig. `make terraform-destroy` and
 `make posthog-terraform-destroy`, which destroy one Terraform root each, apply the same
 gate.
+
+It also stops before the first change if something a later step relies on is missing:
+
+- `CATVOX_FUNCTION_REGION` is not set, or `gcloud` cannot give the project number. The
+  Cloud Functions sources bucket is named after both.
+- `gh` cannot list the environments of the repository (`GITHUB_REPO`, by default
+  `kathelix/catvox`). A repository that does not exist gives the same 404 as an
+  environment that is already gone.
+
+The output shows the error from `gcloud` or `gh`. Fix the cause and re-run.
 
 What it does, in order (the order is load-bearing):
 
