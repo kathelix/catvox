@@ -14,8 +14,6 @@
 # output, a function that is not deployed (unless ALLOW_MISSING_HOSTS=1), and
 # any other failed host lookup, such as an unknown region. The gcloud mock gives
 # the answers gcloud 592 really prints.
-#
-# Ends by running scripts/test/create-environment.test.sh (see the note there).
 
 set -uo pipefail
 
@@ -315,7 +313,3 @@ grep -qF "skipped:" "$SANDBOX/err" && fail "S18 must not skip a host: $(cat "$SA
 ok "a 404 naming another project fails the hosts phase even with ALLOW_MISSING_HOSTS=1"
 
 echo "PASS ($pass cases)"
-
-# create-environment.sh's suite runs from here until it is listed in the
-# Makefile's scripts-test target, which the change that added it could not edit.
-bash "${REPO_ROOT}/scripts/test/create-environment.test.sh" || fail "scripts/test/create-environment.test.sh failed"
