@@ -262,12 +262,16 @@ Two helpers support the steps that follow, both environment-agnostic
   `config/environments/<env>.xcconfig`. It takes them from:
   - the Terraform outputs and the plist (`PHASE=identity`, the default);
   - the deployed Cloud Run hosts (`PHASE=hosts`);
+  - the PostHog Terraform outputs (`PHASE=posthog`);
   - all of the above together (`PHASE=all`).
 
-  Before writing anything, it checks that every Terraform root it reads belongs
-  to this environment. The hosts phase fails on a function that is not deployed,
-  unless `ALLOW_MISSING_HOSTS=1`. It edits the working tree only; you review and
-  commit.
+  Before writing anything, it checks that the xcconfig, the project ID, the
+  region, and every Terraform root it reads belong to this environment, and that
+  the plist is for the Firebase app in the Terraform state. This also holds after
+  an environment moves to a new project under the same name: it refuses the old
+  project's state and plist. The hosts phase fails on a function that is not
+  deployed, unless `ALLOW_MISSING_HOSTS=1`. It edits the working tree only; you
+  review and commit.
 
 ## GitHub Environment Secrets
 
@@ -375,10 +379,13 @@ themselves, so they are refused while the root is initialized for another enviro
 
 - `terraform-ci-plan`, `terraform-ci-apply`, and `terraform-import`;
 - `terraform-output-firebase-plist` and `ios-validate-env-config-drift`;
-- `posthog-terraform-ci-plan` and `posthog-terraform-ci-apply`.
+- `posthog-terraform-ci-plan` and `posthog-terraform-ci-apply`;
+- `environment-write-config`, except for `PHASE=hosts`, which reads no Terraform state.
 
 Run `make terraform-init CATVOX_ENVIRONMENT=<env>` (or `make posthog-terraform-init`)
-first. The plain plan, apply, and destroy targets run their own `init`.
+first. The plain plan, apply, and destroy targets run their own `init`. The same goes for
+one environment after its project ID and state bucket change in the xcconfig: until the
+next `init`, both roots still point at the old bucket.
 
 Work on two environments at the same time only from separate checkouts. In one checkout,
 an `init` for the second changes the backend under the first. `terraform-apply` and
@@ -617,7 +624,10 @@ the app ID and the key's *ID*, not its value.
 1. `make environment-write-config` reads the Terraform outputs and the plist
    from step 1, and writes these values into `config/environments/$ENV.xcconfig`.
    Nothing is copied by hand, and each value is read through a clean capture,
-   which avoids the trailing-`%` paste trap of `terraform output -raw`.
+   which avoids the trailing-`%` paste trap of `terraform output -raw`. It
+   refuses a plist for another Firebase app, such as one left over from the
+   environment's previous project; run `make terraform-output-firebase-plist`
+   again in that case.
 2. With the identity values in place, re-exporting the plist validates.
 
 ```bash

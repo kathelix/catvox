@@ -144,7 +144,7 @@ catvox_require_posthog_backend = $(call catvox_require_tf_backend,terraform/post
 	functions-install functions-build functions-test functions-deploy functions-integration functions-ci \
 	backend-build backend-deploy backend-integration \
 	check-environment-tier terraform-check-backend terraform-check-env-paths terraform-fmt-check terraform-init terraform-validate terraform-test terraform-plan terraform-ci-plan terraform-apply terraform-ci-apply terraform-import terraform-output-firebase-plist \
-	posthog-terraform-check-env-paths posthog-terraform-fmt-check posthog-terraform-init posthog-terraform-validate posthog-terraform-plan posthog-terraform-ci-plan posthog-terraform-apply posthog-terraform-ci-apply posthog-environment-provision \
+	posthog-terraform-check-backend posthog-terraform-check-env-paths posthog-terraform-fmt-check posthog-terraform-init posthog-terraform-validate posthog-terraform-plan posthog-terraform-ci-plan posthog-terraform-apply posthog-terraform-ci-apply posthog-environment-provision \
 	smoke environment-create configure-github-environment environment-write-config environment-doctor \
 	terraform-destroy posthog-terraform-destroy environment-destroy
 
@@ -456,7 +456,7 @@ terraform-check-env-paths:
 check-environment-tier:
 	@tier="$(catvox_environment_tier)"
 
-# For scripts that read the core state without going through a target of their own.
+# For scripts that read a root's state without going through a target of their own.
 terraform-check-backend: check-environment-tier
 	$(catvox_require_core_backend)
 
@@ -531,6 +531,10 @@ posthog-terraform-fmt-check:
 
 posthog-terraform-check-env-paths:
 	$(call catvox_require_env_path,CATVOX_POSTHOG_TF_VARS_FILE,.tfvars)
+
+# See terraform-check-backend.
+posthog-terraform-check-backend: check-environment-tier
+	$(catvox_require_posthog_backend)
 
 posthog-terraform-init: posthog-terraform-check-env-paths check-environment-tier
 	@cd terraform/posthog && terraform init $(CATVOX_POSTHOG_TF_INIT_FLAGS) $(catvox_posthog_tf_backend_args)
@@ -648,7 +652,9 @@ environment-doctor:
 # Write resolved non-secret values into config/environments/<env>.xcconfig from
 # Terraform outputs + the Firebase plist (identity) and the deployed Cloud Run
 # hosts (hosts). Working tree only — the operator reviews and commits. PHASE
-# selects which values to write: identity (default) | hosts | all.
+# selects which values to write: identity (default) | hosts | posthog | all.
+# The script itself refuses another environment's config, project, backend, or
+# plist, so that direct runs are covered too.
 environment-write-config:
 	@CATVOX_ENVIRONMENT="$(CATVOX_ENVIRONMENT)" \
 	 CATVOX_ENV_CONFIG="$(CATVOX_ENV_CONFIG)" \

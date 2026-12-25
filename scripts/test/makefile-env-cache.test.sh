@@ -265,7 +265,8 @@ expect_tier_refused() {  # $1 = scenario; the rest are extra make arguments
     posthog-terraform-init posthog-terraform-plan posthog-terraform-ci-plan \
     "posthog-terraform-apply CONFIRM=apply" posthog-terraform-ci-apply \
     "posthog-terraform-destroy CONFIRM=destroy" "environment-destroy CONFIRM=destroy" \
-    terraform-check-backend terraform-output-firebase-plist ios-validate-env-config-drift \
+    terraform-check-backend posthog-terraform-check-backend \
+    terraform-output-firebase-plist ios-validate-env-config-drift \
     configure-github-environment functions-integration; do
     # shellcheck disable=SC2086 # a target with its own arguments
     if tier_make $target "$@"; then
@@ -495,30 +496,87 @@ case_another_roots_state_is_refused() {
   (expect_other_roots_state_refused posthog-terraform-init terraform-init catvox/state "${posthog[@]}") || return 1
 }
 
-# A new target must not reopen the gap: in every recipe, the line right before a
-# command that reads or changes state is the check of that same root. A script that
-# calls Terraform itself needs its own check, and then a place in this list.
-case_every_state_command_follows_its_check() {
-  local commands unchecked callers
-  commands="$(awk '
+# Print every command in the Makefile on stdin that reads or changes state, as
+# "checked line N: ..." when the line right before it is the check of that same
+# root, and as "UNCHECKED line N: ..." otherwise. It knows the root from one
+# `cd terraform/<root>` or one `-chdir=terraform/<root>`. Any other form, or two
+# commands behind one check, is unchecked too.
+state_commands() {
+  awk '
     { line = line $0 }
     /\\$/ { next }
-    line ~ /^\t.*cd terraform\/[a-z]+ .*terraform (plan|apply|import|destroy|output|state|show|refresh) / {
-      root = line; sub(/.*cd terraform\//, "", root); sub(/ .*/, "", root)
-      print (previous == "\t$(catvox_require_" root "_backend)" ? "checked" : "UNCHECKED") " line " FNR ": " line
+    line !~ /^[ \t]*#/ {
+      rest = line; commands = 0
+      while (match(rest, /(^|[^A-Za-z0-9_.-])terraform([ \t]+-[^ \t]+)*[ \t\\]+(apply|console|destroy|force-unlock|graph|import|output|plan|query|refresh|show|state|taint|untaint|workspace)([^A-Za-z0-9_-]|$)/)) {
+        commands++
+        rest = substr(rest, RSTART + RLENGTH - 1)
+      }
+      if (commands) {
+        root = "unknown"; copy = line
+        if (gsub(/(^|[^A-Za-z0-9_])cd[ \t]|-chdir=/, "&", copy) == 1 \
+          && match(line, /(cd[ \t]+|-chdir=)terraform\/[a-z]+([ \t;&"]|$)/)) {
+          root = substr(line, RSTART, RLENGTH); sub(/.*terraform\//, "", root); sub(/[^a-z].*/, "", root)
+        }
+        checked = (commands == 1 && previous == "\t$(catvox_require_" root "_backend)")
+        print (checked ? "checked" : "UNCHECKED") " line " FNR ": " line
+      }
     }
     { previous = line; line = "" }
-  ' Makefile)"
+  '
+}
+
+# A new target must not reopen the gap. A script that calls Terraform itself needs
+# its own check, and then a place in the list below.
+case_every_state_command_follows_its_check() {
+  local commands unchecked callers recipe
+  commands="$(state_commands < Makefile)"
   unchecked="$(grep '^UNCHECKED' <<<"$commands")"
   if [[ -n "$unchecked" || "$(grep -c '^checked' <<<"$commands")" -lt 15 ]]; then
     note "state commands without their check: ${unchecked:-too few commands found: ${commands}}"
     return 1
   fi
-  callers="$(grep -rlE 'terraform.*-chdir=|-chdir=terraform' scripts --exclude-dir=test | sort | tr '\n' ' ')"
+  callers="$(grep -rlE "terraform.*-chdir=|-chdir=terraform|cd [^ ]*terraform/(core|posthog)|['\"]terraform['\"], *\[" \
+    scripts --exclude-dir=test | sort | tr '\n' ' ')"
   if [[ "$callers" != "scripts/create-environment.sh scripts/import-preexisting-resources.sh scripts/smoke.mjs scripts/write-environment-config.sh " ]]; then
     note "scripts that call Terraform have changed: ${callers}"
     return 1
   fi
+  # The search itself. Nobody guarded any of these recipes (\n and \t are escapes).
+  while IFS= read -r recipe; do
+    if ! printf 'new-target:\n%b\n' "$recipe" | state_commands | grep -q '^UNCHECKED'; then
+      note "not noticed: ${recipe}"
+      return 1
+    fi
+  done <<'EOS'
+\t@cd terraform/core && terraform apply -auto-approve
+\t@cd terraform/core && terraform apply
+\t@terraform -chdir=terraform/core apply -auto-approve
+\t@terraform -chdir=terraform/core apply
+\t@terraform -chdir=terraform/posthog -no-color destroy; echo done
+\t@cd terraform/core && $(catvox_tf_env_args) terraform apply $(FLAGS)
+\t@cd terraform/core && \\\n\t\tterraform \\\n\t\tapply
+\t@cd terraform/core && terraform state list
+\t@x="$$(terraform -chdir=terraform/core output -raw name)"
+\t@cd terraform/core && /opt/bin/terraform apply
+\t$(catvox_require_posthog_backend)\n\t@terraform -chdir=terraform/core apply
+\t$(catvox_require_core_backend)\n\t@cd terraform/core && terraform plan && terraform apply
+\t$(catvox_require_core_backend)\n\t@cd terraform/core && terraform -chdir=../posthog apply
+\t$(catvox_require_core_backend)\n\t@terraform -chdir=$(ROOT) apply
+\t$(catvox_require_core_backend)\n\t@echo ready\n\t@cd terraform/core && terraform apply
+EOS
+  # Controls: both forms pass behind their own check, and so does what needs none.
+  while IFS= read -r recipe; do
+    if printf 'new-target:\n%b\n' "$recipe" | state_commands | grep -q '^UNCHECKED'; then
+      note "wrongly refused: ${recipe}"
+      return 1
+    fi
+  done <<'EOS'
+\t$(catvox_require_core_backend)\n\t@cd terraform/core && terraform apply
+\t$(catvox_require_posthog_backend)\n\t@terraform -chdir=terraform/posthog apply
+\t@cd terraform/core && terraform init && terraform validate -no-color
+\t@make terraform-apply CONFIRM=apply
+\t# then terraform apply
+EOS
 }
 
 # Reading another environment's state is a mistake too: its Firebase plist would
@@ -529,7 +587,8 @@ case_state_readers_need_this_environments_backend() {
   write_tier_config false
   echo 'committed plist' > "$plist"
   initialize_roots "$other"
-  for target in terraform-output-firebase-plist ios-validate-env-config-drift terraform-check-backend; do
+  for target in terraform-output-firebase-plist ios-validate-env-config-drift \
+    terraform-check-backend posthog-terraform-check-backend; do
     if tier_make "$target" "$output" || [[ -s "$tier_log" ]] \
       || ! grep -qF "against state bucket '${other}'" "${tmpdir}/tier.out"; then
       note "${target} was not refused; calls: $(cat "$tier_args"); output: $(cat "${tmpdir}/tier.out")"
@@ -540,7 +599,9 @@ case_state_readers_need_this_environments_backend() {
   # Controls. This config has no Firebase values yet, as in a first bootstrap, so
   # the export ends with a failed validation, after it has written the plist.
   initialize_roots catvox-tf-state-proj
-  tier_make terraform-check-backend || { note "own backend refused: $(cat "${tmpdir}/tier.out")"; return 1; }
+  for target in terraform-check-backend posthog-terraform-check-backend; do
+    tier_make "$target" || { note "${target}: own backend refused: $(cat "${tmpdir}/tier.out")"; return 1; }
+  done
   tier_make terraform-output-firebase-plist "$output"
   [[ "$(cat "$plist")" == 'plist from the state' ]] || { note "no export: $(cat "${tmpdir}/tier.out")"; return 1; }
   tier_make ios-validate-env-config-drift "$output" || { note "drift check failed: $(cat "${tmpdir}/tier.out")"; return 1; }

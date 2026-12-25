@@ -1,24 +1,25 @@
 #!/usr/bin/env bash
 # Behaviour test for scripts/write-environment-config.sh.
 #
-# Runs the real script against PATH-mocked `terraform`, `plutil`, and `gcloud`
-# in a hermetic environment: `env -i` (so a parent `make` cannot leak CATVOX_*
-# values) plus a self-contained PATH that holds only the mocks and symlinks to
-# the few system tools the script needs. There is no /usr/bin or /bin on that
-# PATH, so a CLI preinstalled on a runner can never stand in for a mock. Writes
-# into a sandbox xcconfig. Asserts: identity values land verbatim
-# (slashes/colons preserved, no trailing-`%`/whitespace), idempotent re-runs,
-# host-only stripping, append of an absent key, and that every refusal leaves
-# the xcconfig byte-identical: a Terraform root initialised for another
-# environment, an xcconfig without CATVOX_TF_STATE_BUCKET, an unreadable state
-# output, a function that is not deployed (unless ALLOW_MISSING_HOSTS=1), and
-# any other failed host lookup, such as an unknown region. The gcloud mock gives
-# the answers gcloud 592 really prints.
+# Runs the real script, with the real Makefile and checks, against PATH-mocked
+# `terraform`, `plutil`, and `gcloud` in a hermetic environment: `env -i` (so a
+# parent `make` cannot leak CATVOX_* values) plus a self-contained PATH that holds
+# only the mocks and symlinks to the few system tools the script needs. There is no
+# /usr/bin or /bin on that PATH, so a CLI preinstalled on a runner can never stand
+# in for a mock. It runs in a copy of the repository, because the recorded backends
+# belong to the checkout, and writes into a sandbox xcconfig. Asserts: identity
+# values land verbatim (slashes/colons preserved, no trailing-`%`/whitespace),
+# idempotent re-runs, host-only stripping, append of an absent key, and that every
+# refusal leaves the xcconfig byte-identical: anything that belongs to another
+# environment or to the project this one moved away from (the xcconfig, project,
+# region, recorded backend, state, or plist), an xcconfig without
+# CATVOX_TF_STATE_BUCKET, an unreadable state output, a function that is not
+# deployed (unless ALLOW_MISSING_HOSTS=1), and any other failed host lookup, such
+# as an unknown region. The gcloud mock gives the answers gcloud 592 really prints.
 
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-SCRIPT="${REPO_ROOT}/scripts/write-environment-config.sh"
 
 pass=0
 fail() { echo "FAIL: $*" >&2; exit 1; }
@@ -28,11 +29,15 @@ SANDBOX="$(mktemp -d)"
 trap 'rm -rf "$SANDBOX"' EXIT
 BIN="$SANDBOX/bin"
 SCRIPT_TMP="$SANDBOX/tmp"  # the script's TMPDIR; must be empty after every run
-mkdir -p "$BIN" "$SCRIPT_TMP"
+REPO="$SANDBOX/repo"
+SCRIPT="$REPO/scripts/write-environment-config.sh"
+CALLS="$SANDBOX/calls"     # every call of a mocked CLI in the last run
+mkdir -p "$BIN" "$SCRIPT_TMP" "$REPO/terraform/core" "$REPO/terraform/posthog"
+cp -R "$REPO_ROOT/Makefile" "$REPO_ROOT/scripts" "$REPO/"
 
-# System tools the script (and scripts/lib/read-xcconfig-value.sh) runs, linked
-# one by one so PATH stays self-contained.
-for tool in bash awk cat cmp dirname grep mktemp rm tr; do
+# System tools the script, make, and the scripts under scripts/lib run, linked one
+# by one so PATH stays self-contained.
+for tool in bash awk cat cmp dirname grep make mkdir mktemp mv node rm tr; do
   real="$(command -v "$tool")"
   [[ "$real" == /* ]] || fail "test host lacks $tool"
   ln -s "$real" "$BIN/$tool"
@@ -42,16 +47,14 @@ done
 # terraform: echo a canned value for the output name following `-raw`, keyed by
 # root (the basename of -chdir: core or posthog). Trailing whitespace is
 # intentional — clean_token must strip it (the `%`/newline trap). MOCK_STATE_BUCKET
-# and MOCK_POSTHOG_ENV simulate a root initialised for another environment;
-# MOCK_NO_STATE_OUTPUT an unreadable state output. MOCK_SWITCHED=<file> is an
-# `init` for another environment during the run: the first read, the check, still
-# gets this environment's answer, and later reads the other one's.
+# and MOCK_POSTHOG_ENV are what a state copied from another environment says about
+# itself; MOCK_NO_STATE_OUTPUT an unreadable state output. MOCK_SWITCHED=<file> is
+# an `init` for another environment during the run, right after the first read; the
+# file holds the record that it leaves.
 cat > "$BIN/terraform" <<'SH'
 #!/usr/bin/env bash
-if [[ -n "${MOCK_SWITCHED:-}" ]]; then
-  if [[ -e "$MOCK_SWITCHED" ]]; then MOCK_STATE_BUCKET=catvox-tf-state-other; MOCK_POSTHOG_ENV=other; fi
-  : > "$MOCK_SWITCHED"
-fi
+echo "terraform $*" >> "$CALLS"
+if [[ -n "${MOCK_SWITCHED:-}" ]]; then cat "$MOCK_SWITCHED" > "${1#-chdir=}/.terraform/terraform.tfstate"; fi
 root=""; name=""; prev=""
 for a in "$@"; do
   case "$a" in -chdir=*) root="${a##*/}" ;; esac
@@ -72,10 +75,15 @@ case "$root:$name" in
 esac
 SH
 
-# plutil: echo the API key value for `-extract API_KEY raw <plist>`.
+# plutil: echo the value of KEY for `-extract KEY raw <plist>`. MOCK_PLIST_APP_ID
+# is a plist for another Firebase app, or for none when it is blank.
 cat > "$BIN/plutil" <<'SH'
 #!/usr/bin/env bash
-printf '%s\n' "${MOCK_API_KEY:-AIzaSyTESTKEY1234567890}"
+case "$2" in
+  API_KEY)       printf 'AIzaSyTESTKEY1234567890\n' ;;
+  GOOGLE_APP_ID) printf '%s\n' "${MOCK_PLIST_APP_ID-1:123:ios:abc964748}" ;;
+  *) exit 1 ;;
+esac
 SH
 
 # gcloud: echo the Cloud Run URI for `functions describe <name>`, or fail with
@@ -88,6 +96,7 @@ SH
 # project and region, means "not deployed".
 cat > "$BIN/gcloud" <<'SH'
 #!/usr/bin/env bash
+echo "gcloud $*" >> "$CALLS"
 name=""; project=""; region=""; next=""
 for a in "$@"; do
   case "$next" in name) name="$a" ;; project) project="$a" ;; region) region="$a" ;; esac
@@ -111,13 +120,26 @@ esac
 SH
 chmod +x "$BIN/terraform" "$BIN/plutil" "$BIN/gcloud"
 
-# Build a fresh sandbox xcconfig (with placeholders) and plist for a case.
+# Record the backend that root $1 was last initialized with, as `terraform init`
+# does: bucket $2 and, unless $3 says otherwise, the root's own prefix.
+backend_record() { printf '{"backend":{"type":"gcs","config":{"bucket":"%s","prefix":"%s"}}}\n' "$1" "$2"; }
+initialize() {
+  local prefix=catvox/state
+  if [[ "$1" == posthog ]]; then prefix=posthog/state; fi
+  mkdir -p "$REPO/terraform/$1/.terraform"
+  backend_record "$2" "${3:-$prefix}" > "$REPO/terraform/$1/.terraform/terraform.tfstate"
+}
+
+# Build a fresh sandbox xcconfig (with placeholders) and plist for a case, with both
+# Terraform roots initialized for it.
 fixture() {
   CFG="$SANDBOX/$1.xcconfig"
   PLIST="$SANDBOX/$1.plist"
   cat > "$CFG" <<'EOF'
 CATVOX_PROJECT_ID = proj
 CATVOX_ENVIRONMENT = sbx
+CATVOX_ENVIRONMENT_PROTECTED = false
+CATVOX_FUNCTION_REGION = us-central1
 CATVOX_TF_STATE_BUCKET = catvox-tf-state-proj
 CATVOX_GCP_CI_SERVICE_ACCOUNT = replace-with-ci-sa
 CATVOX_GCP_WIF_PROVIDER = replace-with-wif-provider
@@ -130,15 +152,26 @@ CATVOX_POSTHOG_PROJECT_TOKEN = replace-with-posthog-project-token
 EOF
   : > "$PLIST"  # presence is enough; plutil is mocked
   cp "$CFG" "$CFG.before"
+  initialize core catvox-tf-state-proj
+  initialize posthog catvox-tf-state-proj
 }
 
 run() {  # phase extra_env...
   local phase="$1"; shift
-  env -i PATH="$BIN" TMPDIR="$SCRIPT_TMP" \
+  : > "$CALLS"
+  env -i PATH="$BIN" TMPDIR="$SCRIPT_TMP" CALLS="$CALLS" \
     CATVOX_ENVIRONMENT=sbx CATVOX_ENV_CONFIG="$CFG" \
     CATVOX_PROJECT_ID=proj CATVOX_FUNCTION_REGION=us-central1 \
     CATVOX_FIREBASE_PLIST_OUTPUT="$PLIST" WRITE_CONFIG_PHASE="$phase" \
     "$@" bash "$SCRIPT"
+}
+# The same through make, the way the docs run it, with make arguments.
+run_make() {  # phase make_arguments...
+  local phase="$1"; shift
+  : > "$CALLS"
+  env -i PATH="$BIN" TMPDIR="$SCRIPT_TMP" CALLS="$CALLS" \
+    make -C "$REPO" environment-write-config "PHASE=$phase" CATVOX_ENVIRONMENT=sbx \
+    "CATVOX_ENV_CONFIG=$CFG" "CATVOX_FIREBASE_PLIST_OUTPUT=$PLIST" "$@"
 }
 val() { grep -E "^[[:space:]]*$1[[:space:]]*=" "$CFG" | head -1 | sed -E 's/^[^=]*=[[:space:]]*//'; }
 
@@ -148,6 +181,11 @@ assert_refused_untouched() {  # case-id message-fragment
   grep -qF -- "$2" "$SANDBOX/err" || fail "$1: expected '$2' in: $(cat "$SANDBOX/err")"
   cmp -s "$CFG.before" "$CFG" || fail "$1: xcconfig changed on a refused run"
   [[ -z "$(ls -A "$SCRIPT_TMP")" ]] || fail "$1: temp files left behind: $(ls -A "$SCRIPT_TMP")"
+}
+# The same, before any CLI ran: not even a read of the wrong state or project.
+assert_refused_unread() {  # case-id message-fragment
+  assert_refused_untouched "$1" "$2"
+  [[ ! -s "$CALLS" ]] || fail "$1: ran before refusing: $(cat "$CALLS")"
 }
 
 # 1. Identity phase writes all four values, clean (no trailing %/space), slashes/colons intact.
@@ -231,11 +269,11 @@ diff -q "$SANDBOX/append.before" "$CFG" >/dev/null || fail "S9 re-run after appe
 ok "absent key is appended, then idempotent"
 
 # 10. Missing xcconfig fails fast.
-if env -i PATH="$BIN" CATVOX_ENVIRONMENT=sbx \
-   CATVOX_ENV_CONFIG="$SANDBOX/does-not-exist.xcconfig" WRITE_CONFIG_PHASE=identity \
-   bash "$SCRIPT" >/dev/null 2>&1; then
+CFG="$SANDBOX/does-not-exist.xcconfig"
+if run identity >/dev/null 2>"$SANDBOX/err"; then
   fail "S10 expected failure on missing xcconfig"
 fi
+grep -qF "environment config not found: $CFG" "$SANDBOX/err" || fail "S10 message: $(cat "$SANDBOX/err")"
 ok "missing xcconfig fails fast"
 
 # 11. PostHog phase writes project id + public ingestion token from terraform/posthog outputs.
@@ -245,19 +283,21 @@ run posthog >/dev/null 2>&1 || fail "S11 posthog run errored"
 [[ "$(val CATVOX_POSTHOG_PROJECT_TOKEN)" == "phc_testtoken123" ]] || fail "S11 project token: [$(val CATVOX_POSTHOG_PROJECT_TOKEN)]"
 ok "posthog phase writes project id and public project token"
 
-# 12. terraform/core initialised against another environment's state bucket -> refuse.
+# 12. This environment's bucket holds a state that names another one's (copied or
+# migrated there) -> refuse.
 fixture foreigncore
 if run identity MOCK_STATE_BUCKET=catvox-tf-state-other >/dev/null 2>"$SANDBOX/err"; then
   fail "S12 expected refusal when terraform/core belongs to another environment"
 fi
-assert_refused_untouched S12 "terraform/core is initialised against state bucket 'catvox-tf-state-other', but sbx uses 'catvox-tf-state-proj'"
+assert_refused_untouched S12 "the terraform/core state names state bucket 'catvox-tf-state-other', but sbx uses 'catvox-tf-state-proj'"
 # With the other bucket exported (as during a project move, before the xcconfig
-# is updated), the refusal says which of the two to fix.
+# is updated), the refusal names both.
+initialize core catvox-tf-state-other
 if run identity MOCK_STATE_BUCKET=catvox-tf-state-other CATVOX_TF_STATE_BUCKET=catvox-tf-state-other >/dev/null 2>"$SANDBOX/err"; then
   fail "S12 expected refusal with a conflicting CATVOX_TF_STATE_BUCKET export"
 fi
-assert_refused_untouched S12 "If that is sbx's bucket, update CATVOX_TF_STATE_BUCKET in ${CFG} first; otherwise unset it."
-ok "identity refuses a terraform/core backend that belongs to another environment"
+assert_refused_unread S12 "CATVOX_TF_STATE_BUCKET is 'catvox-tf-state-other' for this run, but 'catvox-tf-state-proj' in ${CFG}"
+ok "identity refuses a terraform/core state that names another environment's bucket"
 
 # 13. The xcconfig names no state bucket -> refuse (nothing to check against).
 fixture nobucketkey
@@ -266,7 +306,7 @@ cp "$CFG" "$CFG.before"
 if run identity >/dev/null 2>"$SANDBOX/err"; then
   fail "S13 expected refusal when the xcconfig has no CATVOX_TF_STATE_BUCKET"
 fi
-assert_refused_untouched S13 "does not set CATVOX_TF_STATE_BUCKET"
+assert_refused_unread S13 "CATVOX_TF_STATE_BUCKET is not set in ${CFG}"
 ok "identity refuses when the xcconfig names no state bucket"
 
 # 14. terraform_state_bucket_name cannot be read (backend not initialised, or
@@ -278,13 +318,13 @@ fi
 assert_refused_untouched S14 "Could not confirm terraform/core is initialised for sbx."
 ok "identity refuses when the state-bucket output cannot be read"
 
-# 15. terraform/posthog initialised against another environment's state -> refuse.
+# 15. This environment's PostHog state names another one -> refuse.
 fixture foreignposthog
 if run posthog MOCK_POSTHOG_ENV=other >/dev/null 2>"$SANDBOX/err"; then
   fail "S15 expected refusal when terraform/posthog belongs to another environment"
 fi
-assert_refused_untouched S15 "terraform/posthog is initialised against the 'other' environment's state, not sbx's."
-ok "posthog refuses a terraform/posthog backend that belongs to another environment"
+assert_refused_untouched S15 "the terraform/posthog state names the 'other' environment, not sbx."
+ok "posthog refuses a terraform/posthog state that names another environment"
 
 # 16. PHASE=all checks every backend before writing anything: a PostHog backend
 # mismatch leaves even the identity keys untouched.
@@ -292,7 +332,7 @@ fixture allforeign
 if run all MOCK_POSTHOG_ENV=other >/dev/null 2>"$SANDBOX/err"; then
   fail "S16 expected refusal for PHASE=all with a foreign PostHog backend"
 fi
-assert_refused_untouched S16 "terraform/posthog is initialised against the 'other' environment's state"
+assert_refused_untouched S16 "the terraform/posthog state names the 'other' environment"
 ok "PHASE=all checks every backend before writing any value"
 
 # 17. Regression: an unknown region gets a 403 that also says "not found"
@@ -300,6 +340,8 @@ ok "PHASE=all checks every backend before writing any value"
 # as "not deployed": the run blamed the deploy, and with ALLOW_MISSING_HOSTS=1
 # it skipped both hosts and exited 0. It now fails, quoting gcloud.
 fixture badregion
+sed -i.bak 's/^CATVOX_FUNCTION_REGION = .*/CATVOX_FUNCTION_REGION = us-nowhere1/' "$CFG"
+cp "$CFG" "$CFG.before"
 if run hosts CATVOX_FUNCTION_REGION=us-nowhere1 MOCK_BAD_REGION=1 ALLOW_MISSING_HOSTS=1 >/dev/null 2>"$SANDBOX/err"; then
   fail "S17 expected failure on an unknown region"
 fi
@@ -323,13 +365,105 @@ ok "a 404 naming another project fails the hosts phase even with ALLOW_MISSING_H
 # environment, so nothing may be written.
 for phase in identity posthog; do
   fixture "switched-$phase"
-  if run "$phase" MOCK_SWITCHED="$SANDBOX/switched-$phase.marker" >/dev/null 2>"$SANDBOX/err"; then
+  if [[ "$phase" == identity ]]; then prefix=catvox/state; else prefix=posthog/state; fi
+  backend_record catvox-tf-state-other "$prefix" > "$SANDBOX/switched"
+  if run "$phase" MOCK_SWITCHED="$SANDBOX/switched" >/dev/null 2>"$SANDBOX/err"; then
     fail "S19 $phase expected refusal when the backend changes during the run"
   fi
-  if [[ "$phase" == identity ]]; then message="terraform/core is initialised against state bucket 'catvox-tf-state-other'"
-  else message="terraform/posthog is initialised against the 'other' environment's state"; fi
-  assert_refused_untouched "S19 $phase" "$message"
+  assert_refused_untouched "S19 $phase" "Terraform is initialized against state bucket 'catvox-tf-state-other'"
+  [[ "$(wc -l < "$CALLS")" -gt 1 ]] || fail "S19 $phase stopped at the first check, so this proves nothing"
 done
 ok "values read after the backend changed hands are never written"
+
+# 20. The environment keeps its name and moves to a new project, as a rebuild does.
+# The xcconfig names the new bucket, but the roots are still initialized for the old
+# one, whose PostHog state gives the right environment name. That used to write the
+# old PostHog project back. The old state must not even be read.
+fixture moved
+sed -i.bak -e 's/^CATVOX_PROJECT_ID = .*/CATVOX_PROJECT_ID = proj-2/' \
+  -e 's/^CATVOX_TF_STATE_BUCKET = .*/CATVOX_TF_STATE_BUCKET = catvox-tf-state-proj-2/' "$CFG"
+cp "$CFG" "$CFG.before"
+for phase in identity posthog all; do
+  if run "$phase" CATVOX_PROJECT_ID=proj-2 >/dev/null 2>"$SANDBOX/err"; then
+    fail "S20 $phase expected refusal of the old project's state"
+  fi
+  assert_refused_unread "S20 $phase" "Terraform is initialized against state bucket 'catvox-tf-state-proj',"
+  if run_make "$phase" >/dev/null 2>"$SANDBOX/err"; then
+    fail "S20 $phase expected refusal of the old project's state through make"
+  fi
+  assert_refused_unread "S20 $phase, make" "Terraform is initialized against state bucket 'catvox-tf-state-proj',"
+done
+# One root moved is not enough for a run that reads both.
+initialize core catvox-tf-state-proj-2
+if run all CATVOX_PROJECT_ID=proj-2 MOCK_STATE_BUCKET=catvox-tf-state-proj-2 >/dev/null 2>"$SANDBOX/err"; then
+  fail "S20 expected refusal while terraform/posthog is still on the old bucket"
+fi
+assert_refused_untouched S20 "Run 'make posthog-terraform-init CATVOX_ENVIRONMENT=sbx'"
+# The init that the message asks for is all it takes.
+initialize posthog catvox-tf-state-proj-2
+run_make posthog >/dev/null 2>"$SANDBOX/err" || fail "S20 still refused after the right init: $(cat "$SANDBOX/err")"
+[[ "$(val CATVOX_POSTHOG_PROJECT_ID)" == "402530" ]] || fail "S20 project id: [$(val CATVOX_POSTHOG_PROJECT_ID)]"
+[[ "$(val CATVOX_POSTHOG_PROJECT_TOKEN)" == "phc_testtoken123" ]] || fail "S20 token: [$(val CATVOX_POSTHOG_PROJECT_TOKEN)]"
+run all CATVOX_PROJECT_ID=proj-2 MOCK_STATE_BUCKET=catvox-tf-state-proj-2 >/dev/null 2>"$SANDBOX/err" \
+  || fail "S20 PHASE=all still refused after both inits: $(cat "$SANDBOX/err")"
+[[ "$(val CATVOX_FIREBASE_APP_ID)" == "1:123:ios:abc964748" ]] || fail "S20 app id: [$(val CATVOX_FIREBASE_APP_ID)]"
+ok "a renewed environment never gets its old project's Terraform values back"
+
+# 21. The bucket is right, but the root is initialized for the other root's state in
+# it, as one shared TF_DATA_DIR does -> refuse.
+for phase in identity posthog; do
+  fixture "otherroot-$phase"
+  if [[ "$phase" == identity ]]; then initialize core catvox-tf-state-proj posthog/state; prefix=posthog/state
+  else initialize posthog catvox-tf-state-proj catvox/state; prefix=catvox/state; fi
+  if run "$phase" >/dev/null 2>"$SANDBOX/err"; then fail "S21 $phase expected refusal of the other root's state"; fi
+  assert_refused_unread "S21 $phase" "prefix '${prefix}'"
+done
+ok "a root initialized for the other root's state is refused"
+
+# 22. CATVOX_ENV_CONFIG names another environment's file -> refuse in every phase.
+# It used to get this environment's PostHog values and hosts.
+for phase in identity hosts posthog all; do
+  fixture "otherfile-$phase"
+  sed -i.bak 's/^CATVOX_ENVIRONMENT = .*/CATVOX_ENVIRONMENT = other/' "$CFG"
+  cp "$CFG" "$CFG.before"
+  if run "$phase" >/dev/null 2>"$SANDBOX/err"; then fail "S22 $phase expected refusal of another environment's file"; fi
+  assert_refused_unread "S22 $phase" "CATVOX_ENVIRONMENT is 'sbx' for this run, but 'other' in ${CFG}"
+done
+ok "another environment's xcconfig is never written"
+
+# 23. The hosts are looked up in the project and region of this run, and both can
+# come from the shell or the make command line -> refuse any but the xcconfig's.
+for phase in hosts all; do
+  fixture "otherplace-$phase"
+  if run "$phase" CATVOX_PROJECT_ID=other-proj >/dev/null 2>"$SANDBOX/err"; then fail "S23 $phase expected refusal of another project"; fi
+  assert_refused_unread "S23 $phase" "CATVOX_PROJECT_ID is 'other-proj' for this run, but 'proj' in ${CFG}"
+  if run_make "$phase" CATVOX_PROJECT_ID=other-proj >/dev/null 2>"$SANDBOX/err"; then fail "S23 $phase expected refusal of another project through make"; fi
+  assert_refused_unread "S23 $phase, make" "CATVOX_PROJECT_ID is 'other-proj' for this run, but 'proj' in ${CFG}"
+  if run "$phase" CATVOX_FUNCTION_REGION=europe-west1 >/dev/null 2>"$SANDBOX/err"; then fail "S23 $phase expected refusal of another region"; fi
+  assert_refused_untouched "S23 $phase" "CATVOX_FUNCTION_REGION is 'europe-west1' for this run, but 'us-central1' in ${CFG}"
+  if grep -q '^gcloud' "$CALLS"; then fail "S23 $phase looked the hosts up in another region"; fi
+done
+run_make hosts >/dev/null 2>"$SANDBOX/err" || fail "S23 own project refused through make: $(cat "$SANDBOX/err")"
+[[ "$(val CATVOX_ANALYSE_VIDEO_HOST)" == "analysevideo-abc-uc.a.run.app" ]] || fail "S23 analyse host: [$(val CATVOX_ANALYSE_VIDEO_HOST)]"
+sed -i.bak '/^CATVOX_FUNCTION_REGION/d' "$CFG"; cp "$CFG" "$CFG.before"
+if run hosts CATVOX_FUNCTION_REGION= >/dev/null 2>"$SANDBOX/err"; then fail "S23 expected refusal without a region"; fi
+assert_refused_unread S23 "does not set CATVOX_FUNCTION_REGION"
+ok "hosts come only from the project and region the xcconfig names"
+
+# 24. The committed plist is still the old project's, or not a plist at all. Its API
+# key used to land next to the new app ID.
+for app_id in 1:999:ios:old ""; do
+  fixture oldplist
+  if run identity MOCK_PLIST_APP_ID="$app_id" >/dev/null 2>"$SANDBOX/err"; then fail "S24 expected refusal of a plist for app '${app_id}'"; fi
+  assert_refused_untouched S24 "is for Firebase app '${app_id}', but sbx's is '1:123:ios:abc964748'"
+  grep -qF "make terraform-output-firebase-plist CATVOX_ENVIRONMENT=sbx" "$SANDBOX/err" || fail "S24 should name the export"
+done
+ok "the API key is taken only from the plist of the app in the state"
+
+# 25. A direct run without a project ID proves nothing about the file -> refuse.
+fixture noproject
+if run hosts CATVOX_PROJECT_ID= >/dev/null 2>"$SANDBOX/err"; then fail "S25 expected refusal without CATVOX_PROJECT_ID"; fi
+assert_refused_unread S25 "CATVOX_PROJECT_ID is required"
+ok "a run without a project ID is refused"
 
 echo "PASS ($pass cases)"
