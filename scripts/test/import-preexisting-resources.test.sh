@@ -5,7 +5,8 @@
 # against PATH-mocked external CLIs (terraform / gcloud / firebase / make) whose
 # behaviour is driven by MOCK_* env vars. The mock `make terraform-import`
 # records each ADDRESS/ID it is asked to import so we can assert exactly which
-# imports the script attempts in each project state.
+# imports the script attempts in each project state. The mock
+# `make terraform-check-backend` refuses when MOCK_FOREIGN_BACKEND is set.
 
 set -euo pipefail
 
@@ -30,6 +31,7 @@ mkdir -p "${SANDBOX}/bin"
 cat > "${SANDBOX}/bin/terraform" <<'SH'
 #!/usr/bin/env bash
 if [[ "$1" == "-chdir=terraform/core" && "$2" == "state" && "$3" == "list" ]]; then
+  : > "${IMPORT_LOG}.listed"
   if [[ -n "${MOCK_TF_STATE_ERROR:-}" ]]; then
     printf '%s\n' "${MOCK_TF_STATE_ERROR}" >&2
     exit 1
@@ -75,6 +77,12 @@ if [[ "${target}" == "terraform-import" ]]; then
     esac
   done
   printf '%s\t%s\n' "${addr}" "${id}" >> "${IMPORT_LOG}"
+fi
+if [[ "${target}" == "terraform-check-backend" && -n "${MOCK_FOREIGN_BACKEND:-}" ]]; then
+  # The environment under test must be the one that is checked.
+  [[ " $* " == *" CATVOX_ENVIRONMENT=prod "* && " $* " == *" CATVOX_PROJECT_ID=kathelix-catvox-prod "* ]] || exit 0
+  echo "error: Terraform is initialized against state bucket 'other'" >&2
+  exit 2
 fi
 exit 0
 SH
@@ -179,5 +187,19 @@ run_case || fail "near-miss: run failed: $(cat "${OUT}")"
 grep -Fqx "${FS_IMPORT}" "${IMPORT_LOG}" || fail "near-miss: firestore import missing: $(cat "${IMPORT_LOG}")"
 grep -Fqx "${APP_IMPORT}" "${IMPORT_LOG}" || fail "near-miss: ios app import missing: $(cat "${IMPORT_LOG}")"
 pass "near-miss addresses in state do not count as the resource"
+
+# 10. The root is still initialized for another environment, whose state holds
+# both addresses. That listing used to read as "already in state", so the run
+# skipped two imports that the next apply needed.
+export IMPORT_LOG="${SANDBOX}/log10"
+export MOCK_TF_STATE="google_firestore_database.default google_firebase_apple_app.ios" MOCK_FOREIGN_BACKEND=1
+if run_case; then fail "foreign-backend: expected the run to stop: $(cat "${OUT}")"; fi
+[[ ! -e "${IMPORT_LOG}.listed" ]] || fail "foreign-backend: listed another environment's state"
+[[ ! -s "${IMPORT_LOG}" ]] || fail "foreign-backend: imported: $(cat "${IMPORT_LOG}")"
+grep -Fq "Terraform is initialized against state bucket 'other'" "${OUT}" || fail "foreign-backend: message: $(cat "${OUT}")"
+unset MOCK_FOREIGN_BACKEND
+run_case || fail "own-backend: run failed: $(cat "${OUT}")"
+[[ -e "${IMPORT_LOG}.listed" ]] || fail "own-backend: the state was not listed"
+pass "another environment's state is never listed"
 
 echo "PASS (${pass_count} cases)"

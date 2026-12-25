@@ -37,7 +37,10 @@
 # value is written, every root this run reads must prove it belongs to this
 # environment: terraform/core's terraform_state_bucket_name output must equal
 # CATVOX_TF_STATE_BUCKET in the environment's xcconfig, and terraform/posthog's
-# environment_name output must equal CATVOX_ENVIRONMENT.
+# environment_name output must equal CATVOX_ENVIRONMENT. Each phase checks its root
+# again after reading its values and before writing them, because every read uses
+# whatever backend is selected at that moment. Neither root has the other's output,
+# so a shared TF_DATA_DIR that points one root at the other's state is refused too.
 #
 # Identity reads are strict (a missing Terraform output or plist fails the run —
 # the precondition is that apply + plist export already happened). Host reads are
@@ -202,6 +205,7 @@ write_identity() {
     exit 1
   fi
   api_key="$(clean_token "$api_key")"
+  assert_core_backend
 
   echo "Writing identity values into ${ENV_CONFIG}:"
   set_xcconfig_value CATVOX_GCP_CI_SERVICE_ACCOUNT "$ci_sa"
@@ -216,6 +220,7 @@ write_posthog() {
   local project_id project_token
   project_id="$(posthog_tf_output project_id)"
   project_token="$(posthog_tf_output project_api_token)"
+  assert_posthog_backend
 
   echo "Writing PostHog values into ${ENV_CONFIG}:"
   set_xcconfig_value CATVOX_POSTHOG_PROJECT_ID "$project_id"

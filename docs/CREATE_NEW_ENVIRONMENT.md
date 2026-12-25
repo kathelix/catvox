@@ -370,11 +370,24 @@ with `CATVOX_ENVIRONMENT=<env>`; only the CI/CD promotion pipeline names
 environments literally.
 
 **Switching environments on one machine.** Each Terraform root keeps the backend of its
-last `init`, and `make smoke` runs one in the core root. The `terraform-ci-plan`, `terraform-ci-apply`,
-and `terraform-import` targets, and the PostHog `ci-` targets, do not run `init`
-themselves, so they are refused while the root is initialized for another environment.
+last `init`, and `make smoke` runs one in the core root. These targets do not run `init`
+themselves, so they are refused while the root is initialized for another environment:
+
+- `terraform-ci-plan`, `terraform-ci-apply`, and `terraform-import`;
+- `terraform-output-firebase-plist` and `ios-validate-env-config-drift`;
+- `posthog-terraform-ci-plan` and `posthog-terraform-ci-apply`.
+
 Run `make terraform-init CATVOX_ENVIRONMENT=<env>` (or `make posthog-terraform-init`)
 first. The plain plan, apply, and destroy targets run their own `init`.
+
+Work on two environments at the same time only from separate checkouts. In one checkout,
+an `init` for the second changes the backend under the first. `terraform-apply` and
+`posthog-terraform-apply` check for that again after their plan and stop, but no check
+can cover the instant before Terraform reads the backend itself.
+
+If you set `TF_DATA_DIR` to an absolute path, use a different one for each root in each
+checkout. Otherwise they share one backend record, and a root is refused until its own
+`init` has run last.
 
 ## Conditional Apple Developer Bundle Setup
 
@@ -508,7 +521,8 @@ is skipped, and a resource absent from the project is left for apply to create
 (so a brand-new environment is a no-op). It imports nothing destructive — it only
 records existing resources in state — but it does write to remote state, so it
 runs as part of provisioning rather than a pure read-only preview. A failed
-`terraform state list` stops the import step before any import.
+`terraform state list`, or a core root initialized for another environment, stops the
+import step before any import.
 
 App Check singleton configs (`google_firebase_app_check_app_attest_config`,
 `google_firebase_app_check_service_config`) are intentionally not imported: they

@@ -43,9 +43,15 @@ done
 # root (the basename of -chdir: core or posthog). Trailing whitespace is
 # intentional — clean_token must strip it (the `%`/newline trap). MOCK_STATE_BUCKET
 # and MOCK_POSTHOG_ENV simulate a root initialised for another environment;
-# MOCK_NO_STATE_OUTPUT an unreadable state output.
+# MOCK_NO_STATE_OUTPUT an unreadable state output. MOCK_SWITCHED=<file> is an
+# `init` for another environment during the run: the first read, the check, still
+# gets this environment's answer, and later reads the other one's.
 cat > "$BIN/terraform" <<'SH'
 #!/usr/bin/env bash
+if [[ -n "${MOCK_SWITCHED:-}" ]]; then
+  if [[ -e "$MOCK_SWITCHED" ]]; then MOCK_STATE_BUCKET=catvox-tf-state-other; MOCK_POSTHOG_ENV=other; fi
+  : > "$MOCK_SWITCHED"
+fi
 root=""; name=""; prev=""
 for a in "$@"; do
   case "$a" in -chdir=*) root="${a##*/}" ;; esac
@@ -311,5 +317,19 @@ fi
 assert_refused_untouched S18 "Resource 'projects/other-proj/locations/us-central1/functions/getSignedUploadURL' was not found"
 grep -qF "skipped:" "$SANDBOX/err" && fail "S18 must not skip a host: $(cat "$SANDBOX/err")"
 ok "a 404 naming another project fails the hosts phase even with ALLOW_MISSING_HOSTS=1"
+
+# 19. The backend changes hands after the check at the start (PHASE=all then
+# looks up the hosts, which takes a while). Every value read belongs to the other
+# environment, so nothing may be written.
+for phase in identity posthog; do
+  fixture "switched-$phase"
+  if run "$phase" MOCK_SWITCHED="$SANDBOX/switched-$phase.marker" >/dev/null 2>"$SANDBOX/err"; then
+    fail "S19 $phase expected refusal when the backend changes during the run"
+  fi
+  if [[ "$phase" == identity ]]; then message="terraform/core is initialised against state bucket 'catvox-tf-state-other'"
+  else message="terraform/posthog is initialised against the 'other' environment's state"; fi
+  assert_refused_untouched "S19 $phase" "$message"
+done
+ok "values read after the backend changed hands are never written"
 
 echo "PASS ($pass cases)"

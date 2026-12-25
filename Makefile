@@ -125,12 +125,17 @@ define catvox_require_destroy_ack
 endef
 
 # Terraform acts on the backend its root was last initialized with, which can be
-# another environment's. Runs in each recipe right before Terraform plans, applies,
-# imports, or destroys, so an `init` that kept the old backend is caught too.
-# $(1) = the root's directory, $(2) = the target that initializes it.
+# another environment's, or the other root's when both share one TF_DATA_DIR. Put
+# the root's check right before every command that reads or changes state, one check
+# per command: each reads the recorded backend again, and an `init` that kept the
+# old backend, or one run elsewhere during a plan, must not go unnoticed.
+# $(1) = the root's directory, $(2) = its state prefix, $(3) = the target that
+# initializes it.
 define catvox_require_tf_backend
-	@cd $(1) && node "$(CURDIR)/scripts/lib/require-terraform-backend.mjs" "$(CATVOX_TF_STATE_BUCKET)" "make $(2) CATVOX_ENVIRONMENT=$(CATVOX_ENVIRONMENT)"
+	@cd $(1) && node "$(CURDIR)/scripts/lib/require-terraform-backend.mjs" "$(CATVOX_TF_STATE_BUCKET)" "$(2)" "make $(3) CATVOX_ENVIRONMENT=$(CATVOX_ENVIRONMENT)"
 endef
+catvox_require_core_backend = $(call catvox_require_tf_backend,terraform/core,$(CATVOX_TF_STATE_PREFIX),terraform-init)
+catvox_require_posthog_backend = $(call catvox_require_tf_backend,terraform/posthog,$(CATVOX_POSTHOG_TF_STATE_PREFIX),posthog-terraform-init)
 
 .PHONY: help doctor scripts-test \
 	setup-local-ai-loop ai-loop-start ai-loop-answer \
@@ -138,7 +143,7 @@ endef
 	ios-validate-env-config ios-validate-env-config-structure ios-validate-env-config-drift ios-analytics-guard ios-validate-release-safety \
 	functions-install functions-build functions-test functions-deploy functions-integration functions-ci \
 	backend-build backend-deploy backend-integration \
-	check-environment-tier terraform-check-env-paths terraform-fmt-check terraform-init terraform-validate terraform-test terraform-plan terraform-ci-plan terraform-apply terraform-ci-apply terraform-import terraform-output-firebase-plist \
+	check-environment-tier terraform-check-backend terraform-check-env-paths terraform-fmt-check terraform-init terraform-validate terraform-test terraform-plan terraform-ci-plan terraform-apply terraform-ci-apply terraform-import terraform-output-firebase-plist \
 	posthog-terraform-check-env-paths posthog-terraform-fmt-check posthog-terraform-init posthog-terraform-validate posthog-terraform-plan posthog-terraform-ci-plan posthog-terraform-apply posthog-terraform-ci-apply posthog-environment-provision \
 	smoke environment-create configure-github-environment environment-write-config environment-doctor \
 	terraform-destroy posthog-terraform-destroy environment-destroy
@@ -277,7 +282,8 @@ ios-validate-env-config-structure:
 	 CATVOX_ENV_CONFIG="$(CATVOX_ENV_CONFIG)" \
 	 node scripts/validate-environment-config.mjs "$(CATVOX_ENVIRONMENT)"
 
-ios-validate-env-config-drift:
+ios-validate-env-config-drift: check-environment-tier
+	$(catvox_require_core_backend)
 	@tmpdir="$$(mktemp -d)"; \
 	trap 'rm -rf "$$tmpdir"' EXIT; \
 	cd terraform/core && terraform output -raw firebase_ios_plist_base64 | base64 --decode > "$$tmpdir/expected.plist"; \
@@ -450,6 +456,10 @@ terraform-check-env-paths:
 check-environment-tier:
 	@tier="$(catvox_environment_tier)"
 
+# For scripts that read the core state without going through a target of their own.
+terraform-check-backend: check-environment-tier
+	$(catvox_require_core_backend)
+
 terraform-init: terraform-check-env-paths check-environment-tier
 	@cd terraform/core && terraform init $(CATVOX_TF_INIT_FLAGS) $(catvox_tf_backend_args)
 
@@ -463,7 +473,7 @@ terraform-plan: terraform-check-env-paths check-environment-tier
 	@cd terraform/core && $(catvox_tf_env_args) GOOGLE_CLOUD_QUOTA_PROJECT="$(CATVOX_PROJECT_ID)" terraform fmt -check -recursive
 	@cd terraform/core && $(catvox_tf_env_args) GOOGLE_CLOUD_QUOTA_PROJECT="$(CATVOX_PROJECT_ID)" terraform init $(CATVOX_TF_INIT_FLAGS) $(catvox_tf_backend_args)
 	@cd terraform/core && $(catvox_tf_env_args) GOOGLE_CLOUD_QUOTA_PROJECT="$(CATVOX_PROJECT_ID)" terraform validate -no-color
-	$(call catvox_require_tf_backend,terraform/core,terraform-init)
+	$(catvox_require_core_backend)
 	@cd terraform/core && $(catvox_tf_env_args) GOOGLE_CLOUD_QUOTA_PROJECT="$(CATVOX_PROJECT_ID)" terraform plan -no-color $(catvox_tf_var_file_arg)
 
 # CI-only plan. terraform -detailed-exitcode reports 0 = no changes, 2 = changes,
@@ -473,7 +483,7 @@ terraform-plan: terraform-check-env-paths check-environment-tier
 # error fails). The plan workflow reads that marker to skip the PR comment — and
 # the email it triggers — on no-change runs. See .github/actions/terraform-ci-plan.
 terraform-ci-plan: terraform-check-env-paths check-environment-tier
-	$(call catvox_require_tf_backend,terraform/core,terraform-init)
+	$(catvox_require_core_backend)
 	@cd terraform/core && $(catvox_tf_env_args) GOOGLE_CLOUD_QUOTA_PROJECT="$(CATVOX_PROJECT_ID)" terraform plan -detailed-exitcode -no-color $(catvox_tf_var_file_arg); \
 		code=$$?; \
 		echo "CATVOX_TF_DETAILED_EXITCODE=$$code"; \
@@ -485,12 +495,13 @@ terraform-apply: terraform-check-env-paths check-environment-tier
 		exit 1; \
 	fi
 	@cd terraform/core && $(catvox_tf_env_args) GOOGLE_CLOUD_QUOTA_PROJECT="$(CATVOX_PROJECT_ID)" terraform init $(CATVOX_TF_INIT_FLAGS) $(catvox_tf_backend_args)
-	$(call catvox_require_tf_backend,terraform/core,terraform-init)
+	$(catvox_require_core_backend)
 	@cd terraform/core && $(catvox_tf_env_args) GOOGLE_CLOUD_QUOTA_PROJECT="$(CATVOX_PROJECT_ID)" terraform plan -no-color $(catvox_tf_var_file_arg)
+	$(catvox_require_core_backend)
 	@cd terraform/core && $(catvox_tf_env_args) GOOGLE_CLOUD_QUOTA_PROJECT="$(CATVOX_PROJECT_ID)" terraform apply -no-color $(catvox_tf_var_file_arg)
 
 terraform-ci-apply: terraform-check-env-paths check-environment-tier
-	$(call catvox_require_tf_backend,terraform/core,terraform-init)
+	$(catvox_require_core_backend)
 	@cd terraform/core && $(catvox_tf_env_args) GOOGLE_CLOUD_QUOTA_PROJECT="$(CATVOX_PROJECT_ID)" terraform apply -auto-approve -no-color $(catvox_tf_var_file_arg)
 
 # Import a single existing resource into Terraform state. Used by
@@ -502,7 +513,7 @@ terraform-import: terraform-check-env-paths check-environment-tier
 		printf 'terraform-import requires ADDRESS=<resource address> and ID=<import id>; run after terraform-init.\n' >&2; \
 		exit 1; \
 	fi
-	$(call catvox_require_tf_backend,terraform/core,terraform-init)
+	$(catvox_require_core_backend)
 	@cd terraform/core && $(catvox_tf_env_args) GOOGLE_CLOUD_QUOTA_PROJECT="$(CATVOX_PROJECT_ID)" terraform import -no-color $(catvox_tf_var_file_arg) "$(ADDRESS)" "$(ID)"
 
 # Destroy the core Terraform-managed resources for an environment. Gated on
@@ -512,7 +523,7 @@ terraform-import: terraform-check-env-paths check-environment-tier
 terraform-destroy: terraform-check-env-paths
 	$(call catvox_require_destroy_ack,terraform-destroy)
 	@cd terraform/core && $(catvox_tf_env_args) GOOGLE_CLOUD_QUOTA_PROJECT="$(CATVOX_PROJECT_ID)" terraform init $(CATVOX_TF_INIT_FLAGS) $(catvox_tf_backend_args)
-	$(call catvox_require_tf_backend,terraform/core,terraform-init)
+	$(catvox_require_core_backend)
 	@cd terraform/core && $(catvox_tf_env_args) GOOGLE_CLOUD_QUOTA_PROJECT="$(CATVOX_PROJECT_ID)" terraform destroy -auto-approve -no-color $(catvox_tf_var_file_arg)
 
 posthog-terraform-fmt-check:
@@ -531,14 +542,14 @@ posthog-terraform-plan: posthog-terraform-check-env-paths check-environment-tier
 	@cd terraform/posthog && terraform fmt -check -recursive
 	@cd terraform/posthog && terraform init $(CATVOX_POSTHOG_TF_INIT_FLAGS) $(catvox_posthog_tf_backend_args)
 	@cd terraform/posthog && terraform validate -no-color
-	$(call catvox_require_tf_backend,terraform/posthog,posthog-terraform-init)
+	$(catvox_require_posthog_backend)
 	@cd terraform/posthog && $(catvox_posthog_tf_env_args) terraform plan -no-color $(catvox_posthog_tf_var_file_arg)
 
 # CI-only plan. See terraform-ci-plan above for the -detailed-exitcode +
 # CATVOX_TF_DETAILED_EXITCODE marker contract the plan workflow relies on to skip
 # the PR comment on no-change runs.
 posthog-terraform-ci-plan: posthog-terraform-check-env-paths check-environment-tier
-	$(call catvox_require_tf_backend,terraform/posthog,posthog-terraform-init)
+	$(catvox_require_posthog_backend)
 	@cd terraform/posthog && $(catvox_posthog_tf_env_args) terraform plan -detailed-exitcode -no-color $(catvox_posthog_tf_var_file_arg); \
 		code=$$?; \
 		echo "CATVOX_TF_DETAILED_EXITCODE=$$code"; \
@@ -550,12 +561,13 @@ posthog-terraform-apply: posthog-terraform-check-env-paths check-environment-tie
 		exit 1; \
 	fi
 	@cd terraform/posthog && terraform init $(CATVOX_POSTHOG_TF_INIT_FLAGS) $(catvox_posthog_tf_backend_args)
-	$(call catvox_require_tf_backend,terraform/posthog,posthog-terraform-init)
+	$(catvox_require_posthog_backend)
 	@cd terraform/posthog && $(catvox_posthog_tf_env_args) terraform plan -no-color $(catvox_posthog_tf_var_file_arg)
+	$(catvox_require_posthog_backend)
 	@cd terraform/posthog && $(catvox_posthog_tf_env_args) terraform apply -no-color $(catvox_posthog_tf_var_file_arg)
 
 posthog-terraform-ci-apply: posthog-terraform-check-env-paths check-environment-tier
-	$(call catvox_require_tf_backend,terraform/posthog,posthog-terraform-init)
+	$(catvox_require_posthog_backend)
 	@cd terraform/posthog && $(catvox_posthog_tf_env_args) terraform apply -auto-approve -no-color $(catvox_posthog_tf_var_file_arg)
 
 posthog-environment-provision:
@@ -573,7 +585,7 @@ posthog-environment-provision:
 posthog-terraform-destroy: posthog-terraform-check-env-paths
 	$(call catvox_require_destroy_ack,posthog-terraform-destroy)
 	@cd terraform/posthog && terraform init $(CATVOX_POSTHOG_TF_INIT_FLAGS) $(catvox_posthog_tf_backend_args)
-	$(call catvox_require_tf_backend,terraform/posthog,posthog-terraform-init)
+	$(catvox_require_posthog_backend)
 	@cd terraform/posthog && $(catvox_posthog_tf_env_args) terraform destroy -auto-approve -no-color $(catvox_posthog_tf_var_file_arg)
 
 smoke:
@@ -581,8 +593,12 @@ smoke:
 	 CATVOX_ENV_CONFIG="$(CATVOX_ENV_CONFIG)" \
 	 node scripts/smoke.mjs
 
-terraform-output-firebase-plist:
+# Replaces the committed plist before it validates it: on a first bootstrap the
+# xcconfig gets its Firebase values from that plist, so validation cannot pass yet.
+# The backend check is what keeps another environment's plist out.
+terraform-output-firebase-plist: check-environment-tier
 	@mkdir -p "$$(dirname "$(CATVOX_FIREBASE_PLIST_OUTPUT)")"
+	$(catvox_require_core_backend)
 	@cd terraform/core && terraform output -raw firebase_ios_plist_base64 | base64 --decode > "../../$(CATVOX_FIREBASE_PLIST_OUTPUT)"
 	@CATVOX_ENVIRONMENT="$(CATVOX_ENVIRONMENT)" \
 	 CATVOX_ENV_CONFIG="$(CATVOX_ENV_CONFIG)" \

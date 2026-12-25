@@ -41,7 +41,7 @@ read-only checks:
 |---|---:|---|
 | Parse and validate `config/environments/<env>.xcconfig` | none | Identity values are internally consistent, reference no other environment, and a protected environment is absent from the mutable-test allowlist |
 | Validate the committed Firebase plist when present | none | `GoogleService-Info-<env>.plist` matches the environment's project, app ID, API key, and bundle ID |
-| Terraform `plan -refresh-only` when live config and local secrets are available | read-only cloud refresh | Plan completes without applying changes |
+| Terraform `plan -refresh-only` when live config and local secrets are available | read-only cloud refresh | The initialized backend is this environment's own state, and the plan completes without applying changes |
 | Firestore database describe when live config is available | read-only control-plane request | `(default)` database is readable |
 | HTTPS GET to each backend endpoint when live hosts are configured | non-mutating request | Endpoint returns `401 app_check_unauthorized` before business logic runs |
 
