@@ -160,7 +160,7 @@ Pick explicit values before running the script:
 
 First create `config/environments/<env>.xcconfig` from the mapping in
 [Committed Environment Config](#committed-environment-config), with
-`replace-with-*` for the values that do not exist yet. Four keys must already be
+`replace-with-*` for the values that do not exist yet. Five keys must already be
 real, because the script refuses to run when they are missing or differ from the
 values passed to it:
 
@@ -168,6 +168,7 @@ values passed to it:
 - `CATVOX_ENVIRONMENT_PROTECTED`
 - `CATVOX_PROJECT_ID`
 - `CATVOX_TF_STATE_BUCKET`
+- `CATVOX_FUNCTION_REGION`
 
 Then, from the repository root:
 
@@ -360,12 +361,14 @@ Environment Model section of `docs/TRD.md` (ADR-0025).
 
 **Environment security tier (`CATVOX_ENVIRONMENT_PROTECTED`).** `true` for protected
 environments, `false` for mutable. Set it before the first `make environment-create`:
-that script, `make environment-destroy`, and every `make` target that initializes, plans,
-applies, imports into, or destroys a Terraform root refuse an environment that does not
-assign it exactly once. A value exported
+that script, `make environment-destroy`, `make functions-deploy`, and every `make` target
+that initializes, plans, applies, imports into, or destroys a Terraform root refuse an
+environment that does not assign it exactly once. A value exported
 in the shell never overrides the file; one that contradicts it is refused. The tier
 covers only the `CATVOX_ENVIRONMENT`, `CATVOX_PROJECT_ID`, and `CATVOX_TF_STATE_BUCKET`
-in the same file, so a run that would use any other is refused too. Terraform also
+in the same file, so a run that would use any other is refused too.
+`make functions-integration` and `make ios-validate-env-config` make the same check, and
+`make functions-deploy` also refuses any `CATVOX_FUNCTION_REGION` but the file's. Terraform also
 refuses an App Check debug token on a protected environment. `make ios-validate-env-config-structure` (via
 `scripts/validate-environment-config.mjs`) enforces the protected invariants; the
 full mutable-vs-protected difference table is in the Environment Model section of
@@ -671,6 +674,9 @@ This is the environment's one and only operator-local deploy.
   once, then carry on; `make environment-doctor` prints the same command.
   Never pass `--force` to `firebase deploy`: there it also deletes deployed
   functions that are missing from the source.
+- `make functions-deploy` refuses a project ID, state bucket, or region that is not the
+  one in `config/environments/$ENV.xcconfig`, before it builds anything. If it does,
+  unset the value that an earlier step or another environment left in the shell.
 
 ```bash
 CATVOX_ENVIRONMENT="$ENV" make functions-deploy

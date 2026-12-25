@@ -27,6 +27,9 @@
 #     also name the CATVOX_ENVIRONMENT, CATVOX_PROJECT_ID, and
 #     CATVOX_TF_STATE_BUCKET of this run, so that a wrong environment name cannot
 #     lend another environment's tier to this project;
+#   - that xcconfig must name the CATVOX_FUNCTION_REGION of this run too. The
+#     Functions deploy, the last step, refuses any other, and by then the buckets
+#     would already be in it;
 #   - an existing terraform/core/env/<env>.tfvars is kept as-is, so a supplied
 #     ALERT_EMAIL or APP_CHECK_DEBUG_TOKEN that differs from it is refused
 #     rather than silently ignored; the file must be in the plain one-line form
@@ -386,6 +389,11 @@ TIER_PROTECTED="$("${SCRIPT_DIR}/lib/read-environment-tier.sh" "${ENV_CONFIG}" "
   echo "Refusing to create '${ENVIRONMENT}': its security tier is not certain." >&2
   exit 1
 }
+
+# The region the buckets, Terraform, and the Functions deploy will use.
+# shellcheck source=scripts/lib/xcconfig-validate.sh
+. "${SCRIPT_DIR}/lib/xcconfig-validate.sh"
+xcconfig_require_value "${ENV_CONFIG}" CATVOX_FUNCTION_REGION "${REGION}"
 
 # App Check debug token and the private tfvars values.
 if [[ -n "${APP_CHECK_DEBUG_TOKEN}" ]]; then

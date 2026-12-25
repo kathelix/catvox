@@ -48,7 +48,6 @@ endif
 # `?=` is a no-op on already-defined variables.
 # CATVOX_PROJECT_ID intentionally has no placeholder fallback. Fresh
 # environment bootstrap must fail fast unless the caller supplies a real project.
-CATVOX_BACKEND_SERVICE_ACCOUNT ?= catvox-backend-sa@$(CATVOX_PROJECT_ID).iam.gserviceaccount.com
 CATVOX_SIGNED_UPLOAD_URL_HOST ?= replace-with-dev-signed-upload-host
 CATVOX_ANALYSE_VIDEO_HOST ?= replace-with-dev-analyse-video-host
 CATVOX_SIGNED_UPLOAD_URL_ENDPOINT ?= https://$(CATVOX_SIGNED_UPLOAD_URL_HOST)
@@ -143,7 +142,7 @@ catvox_require_posthog_backend = $(call catvox_require_tf_backend,terraform/post
 	ios-validate-env-config ios-validate-env-config-structure ios-validate-env-config-drift ios-analytics-guard ios-validate-release-safety \
 	functions-install functions-build functions-test functions-deploy functions-integration functions-ci \
 	backend-build backend-deploy backend-integration \
-	check-environment-tier terraform-check-backend terraform-check-env-paths terraform-fmt-check terraform-init terraform-validate terraform-test terraform-plan terraform-ci-plan terraform-apply terraform-ci-apply terraform-import terraform-output-firebase-plist \
+	check-environment-tier check-function-region terraform-check-backend terraform-check-env-paths terraform-fmt-check terraform-init terraform-validate terraform-test terraform-plan terraform-ci-plan terraform-apply terraform-ci-apply terraform-import terraform-output-firebase-plist \
 	posthog-terraform-check-backend posthog-terraform-check-env-paths posthog-terraform-fmt-check posthog-terraform-init posthog-terraform-validate posthog-terraform-plan posthog-terraform-ci-plan posthog-terraform-apply posthog-terraform-ci-apply posthog-environment-provision \
 	smoke environment-create configure-github-environment environment-write-config environment-doctor \
 	terraform-destroy posthog-terraform-destroy environment-destroy
@@ -268,7 +267,9 @@ ai-loop-answer:
 ios-generate:
 	@xcodegen generate
 
-ios-validate-env-config:
+# The project ID must be the xcconfig's: with an old one in the shell, the plist of
+# the project this environment moved away from would pass.
+ios-validate-env-config: check-environment-tier
 	@CATVOX_ENVIRONMENT="$(CATVOX_ENVIRONMENT)" \
 	 CATVOX_ENV_CONFIG="$(CATVOX_ENV_CONFIG)" \
 	 CATVOX_PROJECT_ID="$(CATVOX_PROJECT_ID)" \
@@ -408,12 +409,16 @@ functions-build:
 functions-test:
 	@npm --prefix functions run test:unit
 
-functions-deploy: functions-build
+# The project and region must be proven to be the environment's before anything runs.
+# The runtime account is fixed here, so that the shell cannot name another project's.
+# firebase-tools 15.15.0 passes none of the CATVOX_* values below on to the functions:
+# they deploy to us-central1, as the catvox-backend-sa of the --project given here.
+functions-deploy: check-environment-tier check-function-region functions-build
 	@firebase functions:artifacts:setpolicy --project "$(CATVOX_PROJECT_ID)" --location "$(CATVOX_FUNCTION_REGION)" --days 7 --non-interactive --force
 	@CATVOX_ENVIRONMENT="$(CATVOX_ENVIRONMENT)" \
 	 CATVOX_PROJECT_ID="$(CATVOX_PROJECT_ID)" \
 	 CATVOX_FUNCTION_REGION="$(CATVOX_FUNCTION_REGION)" \
-	 CATVOX_BACKEND_SERVICE_ACCOUNT="$(CATVOX_BACKEND_SERVICE_ACCOUNT)" \
+	 CATVOX_BACKEND_SERVICE_ACCOUNT="catvox-backend-sa@$(CATVOX_PROJECT_ID).iam.gserviceaccount.com" \
 	 firebase deploy --only functions --project "$(CATVOX_PROJECT_ID)"
 
 # The mutation gate goes by environment name, so the project must be proven to be
@@ -455,6 +460,10 @@ terraform-check-env-paths:
 # certain, or the project or state bucket is not the environment's own.
 check-environment-tier:
 	@tier="$(catvox_environment_tier)"
+
+# The same for the region, which the tier does not depend on.
+check-function-region:
+	@source scripts/lib/xcconfig-validate.sh && xcconfig_require_value "$(CATVOX_ENV_CONFIG)" CATVOX_FUNCTION_REGION "$(CATVOX_FUNCTION_REGION)"
 
 # For scripts that read a root's state without going through a target of their own.
 terraform-check-backend: check-environment-tier

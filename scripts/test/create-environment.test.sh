@@ -168,7 +168,8 @@ chmod +x "$BIN/gcloud" "$BIN/firebase" "$BIN/terraform" "$BIN/node" "$BIN/make"
 # ("absent" omits the key) and no tfvars file.
 reset() {
   {
-    printf '%s\n' "CATVOX_ENVIRONMENT = sbx" "CATVOX_PROJECT_ID = proj" "CATVOX_TF_STATE_BUCKET = catvox-tf-state-proj"
+    printf '%s\n' "CATVOX_ENVIRONMENT = sbx" "CATVOX_PROJECT_ID = proj" "CATVOX_TF_STATE_BUCKET = catvox-tf-state-proj" \
+      "CATVOX_FUNCTION_REGION = us-central1"
     if [[ "$1" != "absent" ]]; then echo "CATVOX_ENVIRONMENT_PROTECTED = $1"; fi
   } > "$CFG"
   rm -rf "$(dirname "$TFVARS")"
@@ -369,6 +370,21 @@ reset false; sed -i.bak '/^CATVOX_PROJECT_ID/d' "$CFG"; assert_tier_refused "CAT
 reset false; sed -i.bak 's/^CATVOX_PROJECT_ID = .*/CATVOX_PROJECT_ID = <project-id>/' "$CFG"; assert_tier_refused "CATVOX_PROJECT_ID is not set in"
 reset false; echo "CATVOX_PROJECT_ID = proj-protected" >> "$CFG"; assert_tier_refused "CATVOX_PROJECT_ID must be assigned exactly once"
 ok "refuses a project, state bucket, or name that is not the one in the xcconfig"
+
+# 13b. The same for the region. The Functions deploy, the last step, would refuse it
+# only after the buckets and Terraform resources were created there.
+assert_region_refused() {  # $1 = expected reason; trailing KEY=val overrides
+  local reason="$1"; shift
+  if run RUN_FUNCTIONS_DEPLOY=1 "$@"; then fail "C13b expected refusal: $reason"; fi
+  assert_refused_before_cloud C13b "$reason"
+}
+reset false; assert_region_refused "CATVOX_FUNCTION_REGION is 'europe-west1' for this run, but 'us-central1'" CATVOX_FUNCTION_REGION=europe-west1
+reset false; sed -i.bak '/^CATVOX_FUNCTION_REGION/d' "$CFG"; assert_region_refused "CATVOX_FUNCTION_REGION is not set in"
+reset false; echo "CATVOX_FUNCTION_REGION = europe-west1" >> "$CFG"; assert_region_refused "CATVOX_FUNCTION_REGION must be assigned exactly once"
+reset false
+run RUN_FUNCTIONS_DEPLOY=1 || fail "C13b the xcconfig's region should proceed: $(cat "$OUT")"
+called "make functions-deploy CATVOX_ENVIRONMENT=sbx CATVOX_PROJECT_ID=proj" || fail "C13b should deploy: $(cat "$CALLS")"
+ok "refuses a region that is not the one in the xcconfig, before any cloud call"
 
 # 14. Protected environment whose existing tfvars already holds a token (none
 # supplied) -> refuse: the Makefile would apply that file.

@@ -146,12 +146,14 @@ make posthog-environment-provision
 make environment-create
 ```
 
-For environment-specific runs, override variables at invocation time, for example:
+For environment-specific runs, select the environment at invocation time. Its project ID,
+state bucket, and region come from its xcconfig; targets that act on them refuse any other
+value (`docs/TRD.md` §7.3). For example:
 
 ```bash
 CATVOX_ENVIRONMENT=dev make functions-integration
-CATVOX_PROJECT_ID=kathelix-catvox-dev-2 make terraform-plan
-CATVOX_PROJECT_ID=kathelix-catvox-dev-2 make functions-deploy
+CATVOX_ENVIRONMENT=dev make terraform-plan
+CATVOX_ENVIRONMENT=dev make functions-deploy
 DEVICE_ID=<device-udid> make ios-device-launch
 ```
 
