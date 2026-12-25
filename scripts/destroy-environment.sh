@@ -15,7 +15,8 @@
 #   ALLOW_PROTECTED_DESTROY=<env>        additionally required, and must equal
 #                                        CATVOX_ENVIRONMENT, when the environment
 #                                        is protected (CATVOX_ENVIRONMENT_PROTECTED=true).
-#   An environment whose tier is neither true nor false is refused outright.
+#   The tier is read from the xcconfig (scripts/lib/read-environment-tier.sh);
+#   an environment whose tier is not certain is refused outright.
 #
 # Order matters and is load-bearing:
 #   1. empty the force_destroy=false raw-videos bucket so Terraform can delete it;
@@ -48,7 +49,7 @@ ENVIRONMENT="${CATVOX_ENVIRONMENT:?CATVOX_ENVIRONMENT is required}"
 PROJECT_ID="${CATVOX_PROJECT_ID:?CATVOX_PROJECT_ID is required}"
 REGION="${CATVOX_FUNCTION_REGION:-}"
 STATE_BUCKET="${CATVOX_TF_STATE_BUCKET:-catvox-tf-state-${PROJECT_ID}}"
-PROTECTED="${CATVOX_ENVIRONMENT_PROTECTED:-}"
+ENV_CONFIG="${CATVOX_ENV_CONFIG:-config/environments/${ENVIRONMENT}.xcconfig}"
 TFVARS_FILE="${CATVOX_TF_VARS_FILE:-terraform/core/env/${ENVIRONMENT}.tfvars}"
 CONFIRM="${CONFIRM:-}"
 ALLOW_PROTECTED_DESTROY="${ALLOW_PROTECTED_DESTROY:-}"
@@ -68,13 +69,12 @@ if [[ "$CONFIRM" != "destroy" ]]; then
   echo "Re-run with: make environment-destroy CATVOX_ENVIRONMENT=${ENVIRONMENT} CONFIRM=destroy" >&2
   exit 1
 fi
-# An undeclared tier is not proof of a mutable environment, and the core
-# terraform destroy would refuse it only after step 1 emptied the videos bucket.
-if [[ "$PROTECTED" != "true" && "$PROTECTED" != "false" ]]; then
-  echo "Refusing to destroy '${ENVIRONMENT}': its security tier is not declared (CATVOX_ENVIRONMENT_PROTECTED: '${PROTECTED}')." >&2
-  echo "Set CATVOX_ENVIRONMENT_PROTECTED to true or false in config/environments/${ENVIRONMENT}.xcconfig, then re-run." >&2
+# Read from the xcconfig, before step 1 empties the videos bucket. A tier that is
+# undeclared, ambiguous, or contradicted by the shell stops the run here.
+PROTECTED="$(scripts/lib/read-environment-tier.sh "$ENV_CONFIG")" || {
+  echo "Refusing to destroy '${ENVIRONMENT}': its security tier is not certain." >&2
   exit 1
-fi
+}
 if [[ "$PROTECTED" == "true" && "$ALLOW_PROTECTED_DESTROY" != "$ENVIRONMENT" ]]; then
   echo "'${ENVIRONMENT}' is a PROTECTED environment (CATVOX_ENVIRONMENT_PROTECTED=true)." >&2
   echo "Refusing without an explicit acknowledgement. Re-run with:" >&2
@@ -148,6 +148,7 @@ esac
 echo "2/6 terraform destroy (core) ..."
 make terraform-destroy CONFIRM=destroy \
   CATVOX_ENVIRONMENT="$ENVIRONMENT" \
+  CATVOX_ENV_CONFIG="$ENV_CONFIG" \
   CATVOX_PROJECT_ID="$PROJECT_ID" \
   CATVOX_TF_VARS_FILE="$TFVARS_FILE"
 

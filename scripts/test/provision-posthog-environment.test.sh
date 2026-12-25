@@ -121,4 +121,19 @@ fi
 [[ ! -s "$GH_LOG" && ! -s "$MAKE_LOG" ]] || fail "S2 should not call gh/make when key is missing"
 ok "missing key fails before side effects in non-interactive mode"
 
+# 3. Two tier assignments -> refuse before configuring the GitHub Environment.
+# The last one used to win, so "true then false" removed a protected
+# environment's reviewers.
+fixture ambiguous
+echo "CATVOX_ENVIRONMENT_PROTECTED = true" >> "$CFG"
+GH_LOG="$SANDBOX/gh3"; MAKE_LOG="$SANDBOX/make3"; : > "$GH_LOG"; : > "$MAKE_LOG"
+if env -i PATH="$PATH_HERMETIC" GH_LOG="$GH_LOG" MAKE_LOG="$MAKE_LOG" GITHUB_REPO=kathelix/catvox \
+   POSTHOG_API_KEY=phx_test_key CATVOX_ENVIRONMENT=sbx CATVOX_ENV_CONFIG="$CFG" \
+   bash "$SCRIPT" >"$SANDBOX/o3" 2>&1; then
+  fail "S3 expected refusal of two tier assignments"
+fi
+grep -qF "security tier ambiguous" "$SANDBOX/o3" || fail "S3 should explain: $(cat "$SANDBOX/o3")"
+[[ ! -s "$GH_LOG" && ! -s "$MAKE_LOG" ]] || fail "S3 should not call gh/make"
+ok "an ambiguous tier fails before the GitHub Environment is configured"
+
 echo "PASS ($pass cases)"

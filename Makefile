@@ -34,13 +34,12 @@ $(CATVOX_ENV_CACHE_DIR):
 
 # When the xcconfig is present, use `include` so a parser/validation failure
 # halts the build loudly. When it is absent (fresh checkout, brand-new env),
-# fall back to `-include` so non-environment targets like `make help` and
-# `make doctor` continue to work; the post-include `?=` fallbacks below cover
-# the unset keys.
+# include nothing, so non-environment targets like `make help` and `make doctor`
+# continue to work; the post-include `?=` fallbacks below cover the unset keys.
+# A fragment left from a deleted xcconfig must not be read: it would supply that
+# environment's old project.
 ifneq ($(wildcard $(CATVOX_ENV_CONFIG)),)
 include $(CATVOX_ENV_CACHE)
-else
--include $(CATVOX_ENV_CACHE)
 endif
 
 # Post-include defaults: apply only when the xcconfig did not set the key.
@@ -63,10 +62,6 @@ CATVOX_GCP_WIF_GITHUB_REF ?=
 # Firestore App Check enforcement mode. Real environments set this in xcconfig;
 # the fresh-checkout fallback is the non-enforcing, non-destructive UNENFORCED.
 CATVOX_FIREBASE_FIRESTORE_APP_CHECK_ENFORCEMENT ?= UNENFORCED
-# Environment security tier (ADR-0026). Deliberately no true/false fallback: an
-# environment that does not declare its tier stays empty here, and Terraform and
-# the scripts that act on the tier refuse it instead of treating it as mutable.
-CATVOX_ENVIRONMENT_PROTECTED ?=
 CATVOX_INTEGRATION_MUTATIONS_ALLOWED ?= 1
 CATVOX_INTEGRATION_SAFE_ENVIRONMENTS ?= dev
 CATVOX_TF_VARS_FILE ?= terraform/core/env/$(CATVOX_ENVIRONMENT).tfvars
@@ -89,10 +84,16 @@ CATVOX_POSTHOG_TF_STATE_BUCKET ?= $(CATVOX_TF_STATE_BUCKET)
 CATVOX_POSTHOG_TF_STATE_PREFIX ?= posthog/state
 CATVOX_POSTHOG_TF_INIT_FLAGS ?= -reconfigure
 
+# Environment security tier (ADR-0026), as a command substitution for recipes.
+# Never use $(CATVOX_ENVIRONMENT_PROTECTED): it can hold a cached, inherited, or
+# duplicate value. The script reads the xcconfig itself and prints nothing when
+# the tier is not certain, which Terraform refuses.
+catvox_environment_tier = $$("$(CURDIR)/scripts/lib/read-environment-tier.sh" "$(CATVOX_ENV_CONFIG)")
+
 catvox_tf_vars_rel = $(patsubst terraform/core/%,%,$(CATVOX_TF_VARS_FILE))
 catvox_tf_backend_args = -backend-config="bucket=$(CATVOX_TF_STATE_BUCKET)" -backend-config="prefix=$(CATVOX_TF_STATE_PREFIX)"
 catvox_tf_var_file_arg = $(if $(wildcard $(CATVOX_TF_VARS_FILE)),-var-file="$(catvox_tf_vars_rel)",)
-catvox_tf_env_args = TF_VAR_environment_name="$(CATVOX_ENVIRONMENT)" TF_VAR_environment_protected="$(CATVOX_ENVIRONMENT_PROTECTED)" TF_VAR_project_id="$(CATVOX_PROJECT_ID)" TF_VAR_region="$(CATVOX_FUNCTION_REGION)" TF_VAR_firestore_location="$(CATVOX_FIRESTORE_LOCATION)" TF_VAR_tf_state_bucket="$(CATVOX_TF_STATE_BUCKET)" TF_VAR_firebase_ios_bundle_id="$(CATVOX_IOS_BUNDLE_ID)" TF_VAR_firebase_ios_app_display_name="$(CATVOX_FIREBASE_IOS_APP_DISPLAY_NAME)" TF_VAR_firebase_ios_app_deletion_policy="$(CATVOX_FIREBASE_IOS_APP_DELETION_POLICY)" TF_VAR_firebase_apple_team_id="$(CATVOX_FIREBASE_APPLE_TEAM_ID)" TF_VAR_manage_gcf_sources_bucket_iam="$(CATVOX_MANAGE_GCF_SOURCES_BUCKET_IAM)" TF_VAR_github_ref="$(CATVOX_GCP_WIF_GITHUB_REF)" TF_VAR_firestore_app_check_enforcement="$(CATVOX_FIREBASE_FIRESTORE_APP_CHECK_ENFORCEMENT)"
+catvox_tf_env_args = TF_VAR_environment_name="$(CATVOX_ENVIRONMENT)" TF_VAR_environment_protected="$(catvox_environment_tier)" TF_VAR_project_id="$(CATVOX_PROJECT_ID)" TF_VAR_region="$(CATVOX_FUNCTION_REGION)" TF_VAR_firestore_location="$(CATVOX_FIRESTORE_LOCATION)" TF_VAR_tf_state_bucket="$(CATVOX_TF_STATE_BUCKET)" TF_VAR_firebase_ios_bundle_id="$(CATVOX_IOS_BUNDLE_ID)" TF_VAR_firebase_ios_app_display_name="$(CATVOX_FIREBASE_IOS_APP_DISPLAY_NAME)" TF_VAR_firebase_ios_app_deletion_policy="$(CATVOX_FIREBASE_IOS_APP_DELETION_POLICY)" TF_VAR_firebase_apple_team_id="$(CATVOX_FIREBASE_APPLE_TEAM_ID)" TF_VAR_manage_gcf_sources_bucket_iam="$(CATVOX_MANAGE_GCF_SOURCES_BUCKET_IAM)" TF_VAR_github_ref="$(CATVOX_GCP_WIF_GITHUB_REF)" TF_VAR_firestore_app_check_enforcement="$(CATVOX_FIREBASE_FIRESTORE_APP_CHECK_ENFORCEMENT)"
 
 catvox_posthog_tf_vars_rel = $(patsubst terraform/posthog/%,%,$(CATVOX_POSTHOG_TF_VARS_FILE))
 catvox_posthog_tf_backend_args = -backend-config="bucket=$(CATVOX_POSTHOG_TF_STATE_BUCKET)" -backend-config="prefix=$(CATVOX_POSTHOG_TF_STATE_PREFIX)"
@@ -112,7 +113,7 @@ endef
 	ios-validate-env-config ios-validate-env-config-structure ios-validate-env-config-drift ios-analytics-guard ios-validate-release-safety \
 	functions-install functions-build functions-test functions-deploy functions-integration functions-ci \
 	backend-build backend-deploy backend-integration \
-	terraform-check-env-paths terraform-fmt-check terraform-init terraform-validate terraform-test terraform-plan terraform-ci-plan terraform-apply terraform-ci-apply terraform-import terraform-output-firebase-plist \
+	check-environment-tier terraform-check-env-paths terraform-fmt-check terraform-init terraform-validate terraform-test terraform-plan terraform-ci-plan terraform-apply terraform-ci-apply terraform-import terraform-output-firebase-plist \
 	posthog-terraform-check-env-paths posthog-terraform-fmt-check posthog-terraform-init posthog-terraform-validate posthog-terraform-plan posthog-terraform-ci-plan posthog-terraform-apply posthog-terraform-ci-apply posthog-environment-provision \
 	smoke environment-create configure-github-environment environment-write-config environment-doctor \
 	terraform-destroy posthog-terraform-destroy environment-destroy
@@ -414,6 +415,11 @@ terraform-check-env-paths:
 	$(call catvox_require_env_path,CATVOX_TF_VARS_FILE,.tfvars)
 	@bash scripts/guard-terraform-tfvars-private-only.sh "$(CATVOX_TF_VARS_FILE)" "$(CATVOX_ENVIRONMENT)"
 
+# Stops a target before Terraform, or anything else, runs when the tier is not
+# certain.
+check-environment-tier:
+	@scripts/lib/read-environment-tier.sh "$(CATVOX_ENV_CONFIG)" >/dev/null
+
 terraform-init: terraform-check-env-paths
 	@cd terraform/core && terraform init $(CATVOX_TF_INIT_FLAGS) $(catvox_tf_backend_args)
 
@@ -423,7 +429,7 @@ terraform-validate: terraform-check-env-paths
 terraform-test: terraform-check-env-paths
 	@cd terraform/core && terraform test
 
-terraform-plan: terraform-check-env-paths
+terraform-plan: terraform-check-env-paths check-environment-tier
 	@cd terraform/core && $(catvox_tf_env_args) GOOGLE_CLOUD_QUOTA_PROJECT="$(CATVOX_PROJECT_ID)" terraform fmt -check -recursive
 	@cd terraform/core && $(catvox_tf_env_args) GOOGLE_CLOUD_QUOTA_PROJECT="$(CATVOX_PROJECT_ID)" terraform init $(CATVOX_TF_INIT_FLAGS) $(catvox_tf_backend_args)
 	@cd terraform/core && $(catvox_tf_env_args) GOOGLE_CLOUD_QUOTA_PROJECT="$(CATVOX_PROJECT_ID)" terraform validate -no-color
@@ -435,13 +441,13 @@ terraform-plan: terraform-check-env-paths
 # CATVOX_TF_DETAILED_EXITCODE= marker line and exits 0 for 0/2 (only a genuine
 # error fails). The plan workflow reads that marker to skip the PR comment — and
 # the email it triggers — on no-change runs. See .github/actions/terraform-ci-plan.
-terraform-ci-plan: terraform-check-env-paths
+terraform-ci-plan: terraform-check-env-paths check-environment-tier
 	@cd terraform/core && $(catvox_tf_env_args) GOOGLE_CLOUD_QUOTA_PROJECT="$(CATVOX_PROJECT_ID)" terraform plan -detailed-exitcode -no-color $(catvox_tf_var_file_arg); \
 		code=$$?; \
 		echo "CATVOX_TF_DETAILED_EXITCODE=$$code"; \
 		[ "$$code" = "2" ] && exit 0 || exit "$$code"
 
-terraform-apply: terraform-check-env-paths
+terraform-apply: terraform-check-env-paths check-environment-tier
 	@if [[ "$(CONFIRM)" != "apply" ]]; then \
 		printf 'Refusing to run Terraform apply. Re-run as: make terraform-apply CONFIRM=apply\n' >&2; \
 		exit 1; \
@@ -450,14 +456,14 @@ terraform-apply: terraform-check-env-paths
 	@cd terraform/core && $(catvox_tf_env_args) GOOGLE_CLOUD_QUOTA_PROJECT="$(CATVOX_PROJECT_ID)" terraform plan -no-color $(catvox_tf_var_file_arg)
 	@cd terraform/core && $(catvox_tf_env_args) GOOGLE_CLOUD_QUOTA_PROJECT="$(CATVOX_PROJECT_ID)" terraform apply -no-color $(catvox_tf_var_file_arg)
 
-terraform-ci-apply: terraform-check-env-paths
+terraform-ci-apply: terraform-check-env-paths check-environment-tier
 	@cd terraform/core && $(catvox_tf_env_args) GOOGLE_CLOUD_QUOTA_PROJECT="$(CATVOX_PROJECT_ID)" terraform apply -auto-approve -no-color $(catvox_tf_var_file_arg)
 
 # Import a single existing resource into Terraform state. Used by
 # scripts/import-preexisting-resources.sh for idempotent provisioning into a
 # project that already has resources (issue #38 Step 3, S5). Run after
 # terraform-init; the caller is responsible for the in-state idempotency guard.
-terraform-import: terraform-check-env-paths
+terraform-import: terraform-check-env-paths check-environment-tier
 	@if [[ -z "$(ADDRESS)" || -z "$(ID)" ]]; then \
 		printf 'terraform-import requires ADDRESS=<resource address> and ID=<import id>; run after terraform-init.\n' >&2; \
 		exit 1; \
@@ -467,7 +473,7 @@ terraform-import: terraform-check-env-paths
 # Destroy the core Terraform-managed resources for an environment. Gated on
 # CONFIRM=destroy. Invoked by scripts/destroy-environment.sh after its own safety
 # checks; the iOS app honours its deletion_policy (ABANDON/DELETE) here.
-terraform-destroy: terraform-check-env-paths
+terraform-destroy: terraform-check-env-paths check-environment-tier
 	@if [[ "$(CONFIRM)" != "destroy" ]]; then \
 		printf 'Refusing to run Terraform destroy. Re-run as: make terraform-destroy CONFIRM=destroy\n' >&2; \
 		exit 1; \
@@ -566,9 +572,9 @@ environment-create:
 	 POSTHOG_API_KEY="$(POSTHOG_API_KEY)" \
 	 ./scripts/create-environment.sh
 
-configure-github-environment:
+configure-github-environment: check-environment-tier
 	@CATVOX_ENVIRONMENT="$(CATVOX_ENVIRONMENT)" \
-	 CATVOX_ENVIRONMENT_PROTECTED="$(CATVOX_ENVIRONMENT_PROTECTED)" \
+	 CATVOX_ENVIRONMENT_PROTECTED="$(catvox_environment_tier)" \
 	 CATVOX_GCP_WIF_GITHUB_REF="$(CATVOX_GCP_WIF_GITHUB_REF)" \
 	 GITHUB_ENVIRONMENT_REVIEWERS="$(GITHUB_ENVIRONMENT_REVIEWERS)" \
 	 ./scripts/configure-github-environment.sh
@@ -607,7 +613,7 @@ environment-destroy:
 	 CATVOX_PROJECT_ID="$(CATVOX_PROJECT_ID)" \
 	 CATVOX_FUNCTION_REGION="$(CATVOX_FUNCTION_REGION)" \
 	 CATVOX_TF_STATE_BUCKET="$(CATVOX_TF_STATE_BUCKET)" \
-	 CATVOX_ENVIRONMENT_PROTECTED="$(CATVOX_ENVIRONMENT_PROTECTED)" \
+	 CATVOX_ENV_CONFIG="$(CATVOX_ENV_CONFIG)" \
 	 CATVOX_TF_VARS_FILE="$(CATVOX_TF_VARS_FILE)" \
 	 CONFIRM="$(CONFIRM)" \
 	 ALLOW_PROTECTED_DESTROY="$(ALLOW_PROTECTED_DESTROY)" \

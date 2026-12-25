@@ -28,6 +28,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   validateEnvironmentConfig,
+  readEnvironmentTier,
   readXcconfigValues,
   normalize,
 } from './validate-environment-config.mjs';
@@ -710,14 +711,13 @@ function assertBindingTier(root, relativePath, configurationName, expectProtecte
     pushError(errors, `project.yml must bind the ${configurationName} configuration to an environment config file`);
     return;
   }
-  let values;
+  let isProtected;
   try {
-    values = readXcconfigValues(join(root, relativePath));
-  } catch {
-    pushError(errors, `project.yml ${configurationName} binding points at an unreadable config: ${relativePath}`);
+    isProtected = readEnvironmentTier(join(root, relativePath)) === 'true';
+  } catch (err) {
+    pushError(errors, `project.yml ${configurationName} binding points at an unusable config: ${relativePath} (${err.message})`);
     return;
   }
-  const isProtected = normalize(values.get('CATVOX_ENVIRONMENT_PROTECTED')) === 'true';
   if (isProtected !== expectProtected) {
     const tier = expectProtected ? 'protected' : 'mutable';
     pushError(
@@ -768,8 +768,7 @@ function discoverProtectedConfig(root) {
   const found = [];
   for (const entry of entries) {
     try {
-      const values = readXcconfigValues(join(dir, entry));
-      if (normalize(values.get('CATVOX_ENVIRONMENT_PROTECTED')) === 'true') {
+      if (readEnvironmentTier(join(dir, entry)) === 'true') {
         found.push(join(dir, entry));
       }
     } catch {

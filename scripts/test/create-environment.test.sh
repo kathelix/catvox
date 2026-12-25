@@ -343,35 +343,24 @@ run || fail "C11 protected env without a token should proceed: $(cat "$OUT")"
 grep -qE '^app_check_debug_token[[:space:]]*=[[:space:]]*null$' "$TFVARS" || fail "C11 token should be null: $(cat "$TFVARS")"
 ok "protected environment without a debug token proceeds (tfvars token = null)"
 
-# 12. Debug token, but the tier is not declared (key absent; then no xcconfig at
-# all) -> refuse: the environment cannot be proven mutable.
-reset absent
-if run APP_CHECK_DEBUG_TOKEN="$TOKEN"; then fail "C12 expected refusal when the tier key is absent"; fi
-assert_refused_before_cloud C12 "cannot confirm 'sbx' is a mutable environment"
-rm -f "$CFG"
-if run APP_CHECK_DEBUG_TOKEN="$TOKEN"; then fail "C12 expected refusal when the xcconfig is missing"; fi
-assert_refused_before_cloud C12 "cannot confirm 'sbx' is a mutable environment"
-ok "refuses a debug token when the xcconfig or its tier key is missing"
-
-# 12b. No token, but the tier is still undeclared, missing, or non-canonical ->
-# refuse: Terraform would, but only after the project and buckets exist.
-reset absent
-if run; then fail "C12b expected refusal when the tier key is absent"; fi
-assert_refused_before_cloud C12b "The security tier of 'sbx' is not declared."
-reset TRUE
-if run; then fail "C12b expected refusal for tier value TRUE"; fi
-assert_refused_before_cloud C12b "(found: 'TRUE')"
-rm -f "$CFG"
-if run; then fail "C12b expected refusal when the xcconfig is missing"; fi
-assert_refused_before_cloud C12b "The security tier of 'sbx' is not declared."
-ok "refuses an environment that does not declare its tier, before any cloud call"
-
-# 13. Debug token with a non-canonical tier value -> refuse (committed booleans
-# are lowercase true/false only).
-reset FALSE
-if run APP_CHECK_DEBUG_TOKEN="$TOKEN"; then fail "C13 expected refusal for tier value FALSE"; fi
-assert_refused_before_cloud C13 "(found: 'FALSE')"
-ok "refuses a debug token when the tier value is not exactly false"
+# 12. A tier that is not certain -> refuse, with or without a debug token:
+# Terraform would refuse too, but only after the project and buckets exist.
+assert_tier_refused() {  # $1 = expected reason; trailing KEY=val overrides
+  local reason="$1"; shift
+  if run "$@"; then fail "C12 expected refusal: $reason"; fi
+  assert_refused_before_cloud C12 "Refusing to create 'sbx': its security tier is not certain."
+  assert_refused_before_cloud C12 "$reason"
+  if run "$@" APP_CHECK_DEBUG_TOKEN="$TOKEN"; then fail "C12 expected refusal with a token: $reason"; fi
+  assert_refused_before_cloud C12 "$reason"
+}
+reset absent; assert_tier_refused "security tier not declared"
+reset FALSE;  assert_tier_refused "found: [FALSE]"
+reset false;  echo "CATVOX_ENVIRONMENT_PROTECTED = true" >> "$CFG";  assert_tier_refused "found: [false] [true]"
+reset true;   echo "CATVOX_ENVIRONMENT_PROTECTED = false" >> "$CFG"; assert_tier_refused "found: [true] [false]"
+reset false;  echo "CATVOX_ENVIRONMENT_PROTECTED =" >> "$CFG";       assert_tier_refused "found: [false] []"
+reset true;   assert_tier_refused "is 'false' in the shell" CATVOX_ENVIRONMENT_PROTECTED=false
+rm -f "$CFG"; assert_tier_refused "does not exist"
+ok "refuses an environment whose tier is not certain, before any cloud call"
 
 # 14. Protected environment whose existing tfvars already holds a token (none
 # supplied) -> refuse: the Makefile would apply that file.

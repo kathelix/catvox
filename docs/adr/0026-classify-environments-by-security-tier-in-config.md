@@ -2,7 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-05-29
-- Amended: 2026-12-25: the Makefile's `CATVOX_ENVIRONMENT_PROTECTED ?= false` fallback was removed, because it let an undeclared tier pass as mutable. Terraform now receives the tier as `environment_protected` and refuses an undeclared one, and refuses an App Check debug token on the protected tier (issue #181).
+- Amended: 2026-12-25: the Makefile's `CATVOX_ENVIRONMENT_PROTECTED ?= false` fallback was removed, because it let an undeclared tier pass as mutable. Everything that acts on the tier now reads it from the xcconfig through `scripts/lib/read-environment-tier.sh`, which refuses a tier that is undeclared, assigned twice, or contradicted by the shell. Terraform receives it as `environment_protected` and refuses an App Check debug token on the protected tier (issue #181).
 - Owners: Kathelix / CatVox
 - Related docs: `docs/CREATE_NEW_ENVIRONMENT.md`, `docs/TRD.md`
 - Related ADRs: ADR-0017 (Environment Configuration Model), ADR-0021 (Store

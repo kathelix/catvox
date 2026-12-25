@@ -166,13 +166,14 @@ export function validateEnvironmentConfig({
       `CATVOX_FIREBASE_IOS_APP_DELETION_POLICY must be one of ${deletionPolicies.join(', ')}, got ${deletion}`
     );
   }
-  const protectedRaw = normalize(values.get('CATVOX_ENVIRONMENT_PROTECTED'));
-  if (protectedRaw && protectedRaw !== 'true' && protectedRaw !== 'false') {
-    errors.push(`CATVOX_ENVIRONMENT_PROTECTED must be true or false, got ${protectedRaw}`);
+  let isProtected = false;
+  try {
+    isProtected = readEnvironmentTier(configPath) === 'true';
+  } catch (err) {
+    errors.push(err.message);
   }
 
   // Protected-tier security invariants (ADR-0024, ADR-0025, ADR-0026).
-  const isProtected = protectedRaw === 'true';
   if (isProtected) {
     if (enforcement && enforcement !== 'ENFORCED') {
       errors.push(
@@ -244,6 +245,26 @@ export function collectForeignIdentifiers(configPath) {
     }
   }
   return { projectIds, bundleIds };
+}
+
+// The security tier ('true' = protected), from the reader that Make and the
+// shell scripts use. Throws unless the file declares it exactly once. Static
+// validation judges the file alone; a caller that acts on the environment sets
+// refuseShellConflict, so an inherited value that disagrees stops it.
+export function readEnvironmentTier(configPath, { refuseShellConflict = false } = {}) {
+  const env = { ...process.env };
+  if (!refuseShellConflict) {
+    delete env.CATVOX_ENVIRONMENT_PROTECTED;
+  }
+  const result = spawnSync(
+    'bash',
+    [resolve(repoRoot, 'scripts/lib/read-environment-tier.sh'), configPath],
+    { cwd: repoRoot, encoding: 'utf8', env }
+  );
+  if (result.status !== 0) {
+    throw new Error((result.stderr || 'could not read the security tier').trim());
+  }
+  return result.stdout.trim();
 }
 
 export function readXcconfigValues(configPath) {

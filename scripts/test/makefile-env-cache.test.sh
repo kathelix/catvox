@@ -171,33 +171,127 @@ case_missing_config_requires_explicit_project_id() {
   fi
 }
 
-# The security tier must reach Terraform from the xcconfig, and an undeclared one
-# must arrive empty (which Terraform refuses), never as the mutable "false".
-# Prints the tier Terraform would receive for a config holding the given line.
-tier_passed_to_terraform() {  # $1 = xcconfig line, may be empty
-  local config="${tmpdir}/tier.xcconfig" dump_mk="${tmpdir}/dump-tf-env.mk" args
-  printf 'CATVOX_PROJECT_ID = proj\n%s\n' "$1" > "$config"
-  printf '.PHONY: dump-tf-env\ndump-tf-env:\n\t@$(catvox_tf_env_args) bash -c '"'"'printf "tier=[%%s]\\n" "$$TF_VAR_environment_protected"'"'"'\n' > "$dump_mk"
-  args=(-f Makefile -f "$dump_mk" "CATVOX_ENV_CONFIG=$config" "CATVOX_ENV_CACHE_DIR=${tmpdir}/tier-cache")
-  rm -rf "${tmpdir}/tier-cache"
-  # Under `make scripts-test` this is a sub-make, which would otherwise print
-  # "Entering directory" lines into the captured output.
-  env -u CATVOX_ENVIRONMENT_PROTECTED make --no-print-directory "${args[@]}" dump-tf-env 2>/dev/null
+# --- Security tier -----------------------------------------------------------
+# The real recipes, with every cloud tool replaced by one that logs its call and
+# the tier it was given. The tier must come from the xcconfig as it is now: not
+# from a cached fragment, an inherited value, or one of two assignments.
+
+tier_bin="${tmpdir}/tier-bin"
+tier_log="${tmpdir}/tier-calls.log"
+tier_cfg="${tmpdir}/tier.xcconfig"
+tier_cache="${tmpdir}/tier-cache"
+mkdir -p "$tier_bin"
+for tool in terraform gcloud gh; do
+  printf '#!/usr/bin/env bash\necho "%s $1 tier=[${TF_VAR_environment_protected-unset}]" >> "%s"\n' "$tool" "$tier_log" > "${tier_bin}/${tool}"
+  chmod +x "${tier_bin}/${tool}"
+done
+
+write_tier_config() {  # one tier assignment per argument
+  local value
+  printf 'CATVOX_PROJECT_ID = proj\nCATVOX_GCP_WIF_GITHUB_REF = refs/heads/main\n' > "$tier_cfg"
+  for value in "$@"; do printf 'CATVOX_ENVIRONMENT_PROTECTED = %s\n' "$value" >> "$tier_cfg"; done
+}
+
+# Usage: tier_make <target> [KEY=val make arguments]. Set TIER_SHELL to export
+# that CATVOX_ENVIRONMENT_PROTECTED. The cache is kept between calls.
+tier_make() {
+  local shell_tier=(-u CATVOX_ENVIRONMENT_PROTECTED)
+  if [[ -n "${TIER_SHELL+set}" ]]; then shell_tier=("CATVOX_ENVIRONMENT_PROTECTED=${TIER_SHELL}"); fi
+  : > "$tier_log"
+  env -u MAKEFLAGS -u MAKELEVEL "${shell_tier[@]}" PATH="${tier_bin}:$PATH" make "$@" \
+    CATVOX_ENVIRONMENT=tiertest "CATVOX_ENV_CONFIG=$tier_cfg" "CATVOX_ENV_CACHE_DIR=$tier_cache" \
+    > "${tmpdir}/tier.out" 2>&1
+}
+
+# Every target that acts on the tier stops before any tool runs.
+expect_tier_refused() {  # $1 = scenario; the rest are extra make arguments
+  local scenario="$1" target; shift
+  for target in terraform-plan terraform-ci-plan "terraform-apply CONFIRM=apply" terraform-ci-apply \
+    "terraform-import ADDRESS=a ID=b" "terraform-destroy CONFIRM=destroy" \
+    "environment-destroy CONFIRM=destroy" configure-github-environment; do
+    # shellcheck disable=SC2086 # a target with its own arguments
+    if tier_make $target "$@"; then
+      note "${scenario}: ${target} was not refused; calls: $(cat "$tier_log")"
+      return 1
+    fi
+    if [[ -s "$tier_log" ]]; then
+      note "${scenario}: ${target} ran a tool before refusing: $(cat "$tier_log")"
+      return 1
+    fi
+    if ! grep -qE 'security tier|CATVOX_ENVIRONMENT_PROTECTED' "${tmpdir}/tier.out"; then
+      note "${scenario}: ${target} failed for another reason: $(cat "${tmpdir}/tier.out")"
+      return 1
+    fi
+  done
+}
+
+expect_terraform_tier() {  # $1 = scenario, $2 = tier
+  if ! tier_make terraform-ci-plan || ! grep -qxF "terraform plan tier=[$2]" "$tier_log"; then
+    note "$1: expected Terraform to get tier $2; calls: $(cat "$tier_log"); output: $(cat "${tmpdir}/tier.out")"
+    return 1
+  fi
 }
 
 case_tier_reaches_terraform() {
-  local line want got
-  while IFS='|' read -r line want; do
-    got="$(tier_passed_to_terraform "$line")"
-    if [[ "$got" != "$want" ]]; then
-      note "config line '${line}': expected ${want}, got: ${got}"
-      return 1
-    fi
-  done <<'CASES'
-CATVOX_ENVIRONMENT_PROTECTED = true|tier=[true]
-CATVOX_ENVIRONMENT_PROTECTED = false|tier=[false]
-|tier=[]
-CASES
+  rm -rf "$tier_cache"
+  write_tier_config true;  expect_terraform_tier "protected config" true || return 1
+  rm -rf "$tier_cache"
+  write_tier_config false; expect_terraform_tier "mutable config" false || return 1
+  # Control for the refusals below: a certain mutable tier reaches the tools.
+  tier_make environment-destroy CONFIRM=destroy
+  grep -q '^gcloud ' "$tier_log" || { note "mutable destroy never reached gcloud: $(cat "${tmpdir}/tier.out")"; return 1; }
+}
+
+case_uncertain_tier_is_refused() {
+  rm -rf "$tier_cache"
+  write_tier_config;            expect_tier_refused "undeclared" || return 1
+  rm -rf "$tier_cache"
+  write_tier_config false true; expect_tier_refused "false then true" || return 1
+  rm -rf "$tier_cache"
+  write_tier_config true false; expect_tier_refused "true then false" || return 1
+  rm -rf "$tier_cache"
+  write_tier_config "" true;    expect_tier_refused "blank then true" || return 1
+}
+
+# The cached fragment still says "false", but its config is gone.
+case_stale_tier_cache_without_config_is_refused() {
+  rm -rf "$tier_cache"
+  write_tier_config false; expect_terraform_tier "warm the cache" false || return 1
+  rm -f "$tier_cfg"
+  expect_tier_refused "config deleted, cache kept" CATVOX_PROJECT_ID=proj || return 1
+  # Nor may the deleted config's other values survive in the cache.
+  tier_make environment-destroy CONFIRM=destroy && return 1
+  grep -qF "CATVOX_PROJECT_ID is required" "${tmpdir}/tier.out" || { note "old project ID survived: $(cat "${tmpdir}/tier.out")"; return 1; }
+  # Targets that need no environment keep working.
+  tier_make help || { note "make help needs a config"; return 1; }
+}
+
+# The config became protected, but its timestamp says the cache is current.
+case_stale_tier_cache_with_preserved_mtime_is_ignored() {
+  rm -rf "$tier_cache"
+  write_tier_config false; expect_terraform_tier "warm the cache" false || return 1
+  touch -r "$tier_cfg" "${tmpdir}/mtime"
+  write_tier_config true
+  touch -r "${tmpdir}/mtime" "$tier_cfg"
+  grep -q 'CATVOX_ENVIRONMENT_PROTECTED ?= false' "$tier_cache"/* || { note "the cache is not stale, so this proves nothing"; return 1; }
+  expect_terraform_tier "stale cache" true || return 1
+  if tier_make environment-destroy CONFIRM=destroy || [[ -s "$tier_log" ]] || ! grep -q "PROTECTED environment" "${tmpdir}/tier.out"; then
+    note "destroy missed the protected gate; calls: $(cat "$tier_log"); output: $(cat "${tmpdir}/tier.out")"
+    return 1
+  fi
+  if tier_make configure-github-environment || ! grep -q "GITHUB_ENVIRONMENT_REVIEWERS is required" "${tmpdir}/tier.out"; then
+    note "configure treated a protected environment as mutable; output: $(cat "${tmpdir}/tier.out")"
+    return 1
+  fi
+}
+
+case_conflicting_tier_is_refused() {
+  rm -rf "$tier_cache"
+  write_tier_config true
+  TIER_SHELL=false expect_tier_refused "shell says false" || return 1
+  TIER_SHELL="" expect_tier_refused "shell says blank" || return 1
+  expect_tier_refused "command line says false" CATVOX_ENVIRONMENT_PROTECTED=false || return 1
+  TIER_SHELL=true expect_terraform_tier "shell agrees" true || return 1
 }
 
 # scripts/smoke.mjs builds its own TF_VAR_* set and no CI job runs it, so a
@@ -220,6 +314,10 @@ run_case cache_hit_on_repeat
 run_case cache_invalidates_on_xcconfig_touch
 run_case missing_config_requires_explicit_project_id
 run_case tier_reaches_terraform
+run_case uncertain_tier_is_refused
+run_case stale_tier_cache_without_config_is_refused
+run_case stale_tier_cache_with_preserved_mtime_is_ignored
+run_case conflicting_tier_is_refused
 run_case smoke_passes_the_same_terraform_variables
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"

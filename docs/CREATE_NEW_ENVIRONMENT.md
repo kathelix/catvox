@@ -346,8 +346,9 @@ Environment Model section of `docs/TRD.md` (ADR-0025).
 **Environment security tier (`CATVOX_ENVIRONMENT_PROTECTED`).** `true` for protected
 environments, `false` for mutable. Set it before the first `make environment-create`:
 that script, `make environment-destroy`, and every Terraform plan or apply refuse an
-environment without it. Terraform also refuses an App Check debug token on a
-protected environment. `make ios-validate-env-config-structure` (via
+environment that does not assign it exactly once. A value exported in the shell never
+overrides the file; one that contradicts it is refused. Terraform also refuses an App
+Check debug token on a protected environment. `make ios-validate-env-config-structure` (via
 `scripts/validate-environment-config.mjs`) enforces the protected invariants; the
 full mutable-vs-protected difference table is in the Environment Model section of
 `docs/TRD.md` (ADR-0026). Validation and smoke are environment-agnostic — run them
@@ -739,8 +740,8 @@ Environment-agnostic and config-gated:
 
 Without `CONFIRM=destroy` it refuses; a protected environment additionally
 refuses unless `ALLOW_PROTECTED_DESTROY` exactly equals the environment name, so
-a protected environment is safe by construction. An environment whose xcconfig
-does not declare a tier is refused too.
+a protected environment is safe by construction. An environment whose tier is not
+certain is refused too, before anything is deleted.
 
 What it does, in order (the order is load-bearing):
 
