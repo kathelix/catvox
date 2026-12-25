@@ -22,7 +22,7 @@ test('analysis generation config uses response schema with required fields', () 
   ]);
 });
 
-test('analysis generation config sets a thinking level and leaves temperature at the model default', () => {
+test('analysis generation config sets a thinking level and no temperature, which the model ignores', () => {
   assert.deepEqual(ANALYSIS_GENERATION_CONFIG.thinkingConfig, { thinkingLevel: 'LOW' });
   assert.equal('temperature' in ANALYSIS_GENERATION_CONFIG, false);
 });

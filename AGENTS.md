@@ -322,7 +322,7 @@ Persona names in code (`CatPersona.swift` rawValues) must exactly match TRD §4.
 
 Implemented in `functions/src/gemini.ts` — update there, not here:
 - **Model:** `gemini-3.8-flash` on the `us` multi-region, `LOW` thinking level (see ADR-0032)
-- **Temperature:** the model default, which Google recommends for Gemini 3
+- **Temperature:** not set, because Gemini 3.8 Flash ignores it
 - **Response MIME type:** `application/json`
 - **Safety settings:** `BLOCK_ONLY_HIGH` (standard violence filters trip on feline hunting behavior)
 - **Max output tokens:** 2048, including thinking tokens. `LOW` peaked at 667 in the evaluation and `HIGH` at 2969, so measure again before raising the thinking level

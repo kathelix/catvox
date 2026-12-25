@@ -89,7 +89,7 @@ export const ANALYSIS_RESPONSE_SCHEMA: Schema = {
 };
 
 export const ANALYSIS_GENERATION_CONFIG: GenerateContentConfig = {
-  // No temperature: Google recommends the default for Gemini 3 models.
+  // No temperature: Gemini 3.8 Flash ignores it.
   maxOutputTokens: MAX_OUTPUT_TOKENS,
   thinkingConfig: { thinkingLevel: THINKING_LEVEL },
   responseMimeType: 'application/json',
