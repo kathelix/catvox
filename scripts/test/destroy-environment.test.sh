@@ -35,9 +35,12 @@ args="$*"
 warning() { [[ -z "${MOCK_WARNING:-}" ]] || echo "$MOCK_WARNING" >&2; }
 more() { [[ -z "${MOCK_MORE_LINES:-}" ]] || cat "$MOCK_MORE_LINES" >&2; }
 case "$args" in
-  *"projects describe"*)  # MOCK_PROJECT_ERROR: the lookup fails with this text
+  "projects describe proj --format=value(projectNumber)")
+    # MOCK_PROJECT_ERROR: the lookup fails with this text
     [[ -n "${MOCK_PROJECT_ERROR:-}" ]] && { echo "ERROR: (gcloud.projects.describe) $MOCK_PROJECT_ERROR" >&2; exit 1; }
     printf '%s\n' "${MOCK_PROJECT_NUMBER-123456}";;
+  *"projects describe"*)  # another project or field would give another bucket name
+    echo "gcloud mock: unexpected call: $args" >&2; exit 1;;
   *"storage ls"*)  # PostHog state existence probe (3-way, like real gcloud)
     [[ -n "${MOCK_POSTHOG_STATE:-}" ]] && { echo "${gsurl%/**}/default.tfstate"; exit 0; }
     warning

@@ -25,8 +25,10 @@
 # missing repository and a missing environment with the same 404, so step 5 could
 # not tell them apart). Found out later, each would leave something behind once
 # step 6 has deleted the state a re-run needs. This does not prove that the region
-# and the repository are this environment's: a wrong region, or another repository
-# this account can see, still passes, and step 4 or 5 then finds nothing to delete.
+# and the repository are this environment's. With a wrong region, or another
+# repository this account can see, step 4 or 5 acts on the wrong target: it deletes
+# that region's sources bucket, or that repository's GitHub Environment of the same
+# name, if there is one. This environment's own stays behind, and the run succeeds.
 #
 # Order matters and is load-bearing:
 #   1. empty the force_destroy=false raw-videos bucket so Terraform can delete it;
