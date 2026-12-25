@@ -146,6 +146,20 @@ test('the committed analysis fixture is found from the compiled harness and is a
   assert.equal(ANALYSIS_FIXTURE_CONTENT_TYPE, 'video/quicktime');
 });
 
+// The repository is public, and phone clips carry GPS coordinates, the capture
+// time and the phone model. See functions/integration/fixtures/README.md.
+const PHONE_METADATA = /com\.apple\.quicktime\.|\u00a9(?:xyz|mak|mod|day|swr)|ISO6709|iPhone/;
+
+test('the committed analysis fixture carries no location or device metadata', () => {
+  assert.doesNotMatch(readAnalysisFixture().toString('latin1'), PHONE_METADATA);
+});
+
+test('the metadata guard recognises the keys a phone clip carries', () => {
+  for (const key of ['com.apple.quicktime.location.ISO6709', '\u00a9xyz', 'com.apple.quicktime.model', 'iPhone 15']) {
+    assert.match(Buffer.from(`moov${key}`, 'latin1').toString('latin1'), PHONE_METADATA);
+  }
+});
+
 test('analysisFixturePath fails loudly when the fixture is missing', () => {
   const dir = mkdtempSync(join(tmpdir(), 'catvox-fixture-'));
   try {
