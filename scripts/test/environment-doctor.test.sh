@@ -191,10 +191,12 @@ if run MOCK_ROLES="$ROLES_NO_CF" >"$SANDBOX/out2" 2>&1; then fail "S2 expected f
 grep -q "roles/cloudfunctions.admin" "$SANDBOX/out2" || fail "S2 should name the missing role"
 ok "missing cloudfunctions.admin fails with the role named"
 
-# 3. WIF provider not scoped to this environment -> fail.
-if run MOCK_WIF_COND="assertion.repository == 'kathelix/catvox'" >"$SANDBOX/out3" 2>&1; then fail "S3 expected failure"; fi
-grep -q "not scoped to environment" "$SANDBOX/out3" || fail "S3 should report scoping failure"
-ok "WIF provider not env-scoped fails"
+# 3. WIF provider scoped to only one of this environment and this repo -> fail.
+for cond in "assertion.repository == 'kathelix/catvox'" "assertion.environment == 'sbx'"; do
+  if run MOCK_WIF_COND="$cond" >"$SANDBOX/out3" 2>&1; then fail "S3 expected failure for $cond"; fi
+  grep -q "not scoped to environment" "$SANDBOX/out3" || fail "S3 should report scoping failure for $cond"
+done
+ok "WIF provider not scoped to both the environment and the repo fails"
 
 # 4. WIF pool soft-deleted -> fail with undelete hint.
 if run MOCK_WIF_STATE=DELETED >"$SANDBOX/out4" 2>&1; then fail "S4 expected failure"; fi

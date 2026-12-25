@@ -39,18 +39,20 @@ case "$args" in
   *"storage ls"*)  # PostHog state existence probe (3-way, like real gcloud)
     [[ -n "${MOCK_POSTHOG_STATE:-}" ]] && { echo "${gsurl%/**}/default.tfstate"; exit 0; }
     warning
+    [[ -n "${MOCK_NO_STATE_BUCKET:-}" ]] && { echo "ERROR: (gcloud.storage.ls) gs://$bkt not found: 404." >&2; more; exit 1; }
     [[ -n "${MOCK_POSTHOG_LS_FAIL:-}" ]] && { echo "ERROR: (gcloud.storage.ls) [ci@example.com] does not have permission to access b instance [$bkt] (or it may not exist): ci@example.com does not have storage.objects.list access to the Google Cloud Storage bucket. Permission 'storage.objects.list' denied on resource '//storage.googleapis.com/projects/_/buckets/$bkt' (or it may not exist). This command is authenticated as ci@example.com which is the active account specified by the [core/account] property." >&2; more; exit 1; }
     echo "ERROR: (gcloud.storage.ls) One or more URLs matched no objects." >&2; more; exit 1;;
   *"storage buckets describe"*)
     # MOCK_DESCRIBE_ERROR: the 403 for a bucket this account cannot read, for
     # the bucket MOCK_DESCRIBE_ERROR_FOR names (every bucket when empty).
     # MOCK_DESCRIBE_404_OTHER: the missing-bucket 404, but naming another bucket.
+    # MOCK_NO_BUCKETS: every bucket but the state bucket is missing.
     if [[ -n "${MOCK_DESCRIBE_ERROR:-}" && ( -z "${MOCK_DESCRIBE_ERROR_FOR:-}" || "${MOCK_DESCRIBE_ERROR_FOR}" == "$bkt" ) ]]; then
       echo "ERROR: (gcloud.storage.buckets.describe) [ci@example.com] does not have permission to access b instance [$bkt] (or it may not exist): ci@example.com does not have storage.buckets.get access to the Google Cloud Storage bucket. Permission 'storage.buckets.get' denied on resource '//storage.googleapis.com/projects/_/buckets/$bkt' (or it may not exist). This command is authenticated as ci@example.com which is the active account specified by the [core/account] property." >&2
       exit 1
     fi
     [[ -n "${MOCK_DESCRIBE_404_OTHER:-}" ]] && { echo "ERROR: (gcloud.storage.buckets.describe) gs://other-bucket not found: 404." >&2; exit 1; }
-    [[ -n "${MOCK_NO_BUCKETS:-}" ]] && { echo "ERROR: (gcloud.storage.buckets.describe) gs://$bkt not found: 404." >&2; exit 1; }
+    [[ -n "${MOCK_NO_BUCKETS:-}" && "$bkt" != catvox-tf-state-proj ]] && { echo "ERROR: (gcloud.storage.buckets.describe) gs://$bkt not found: 404." >&2; exit 1; }
     [[ -f "$DELETED" ]] && grep -qxF "$bkt" "$DELETED" && { echo "ERROR: (gcloud.storage.buckets.describe) gs://$bkt not found: 404." >&2; exit 1; }
     exit 0;;
   *"storage buckets delete"*)
@@ -82,6 +84,11 @@ request_failed() {  # $1 = message, $2 = status
   [[ -z "${MOCK_MORE_LINES:-}" ]] || cat "$MOCK_MORE_LINES" >&2
   exit 1
 }
+# MOCK_GH_ERROR: no response at all, only this text on stderr (nothing if empty).
+if [[ -n "${MOCK_GH_ERROR+set}" ]]; then
+  [[ -z "$MOCK_GH_ERROR" ]] || printf '%s\n' "$MOCK_GH_ERROR" >&2
+  exit 1
+fi
 [[ -n "${MOCK_GH_403:-}" ]] && request_failed Forbidden 403
 [[ -n "${MOCK_GH_404:-}" ]] && request_failed "Not Found" 404
 echo "gh-delenv" >> "$DLOG"
@@ -161,10 +168,12 @@ tier_config false
 grep -q "make:terraform-destroy" "$DLOG" || fail "S5 should run terraform destroy"
 ok "protected env destroys with a matching ALLOW_PROTECTED_DESTROY"
 
-# 6. Absent buckets -> tolerated; terraform destroy still runs, exit 0, no deletes.
+# 6. Absent videos and sources buckets -> tolerated: terraform destroy still runs,
+# only the state bucket is deleted, exit 0. (A missing state bucket: case 19.)
 run CONFIRM=destroy MOCK_NO_BUCKETS=1 >"$SANDBOX/o6" 2>&1 || fail "S6 should tolerate absent buckets: $(cat "$SANDBOX/o6")"
 grep -q "make:terraform-destroy" "$DLOG" || fail "S6 should still run terraform destroy"
-grep -q "delbucket:" "$DLOG" && fail "S6 should not delete buckets that are absent"
+grep "delbucket:" "$DLOG" | grep -vxF "delbucket:gs://catvox-tf-state-proj" && fail "S6 should not delete buckets that are absent"
+grep -qxF "delbucket:gs://catvox-tf-state-proj" "$DLOG" || fail "S6 should delete the state bucket"
 ok "absent buckets are skipped (idempotent re-run safe)"
 
 # 7. [P1 fix] PostHog state present + destroy FAILS -> abort BEFORE the state bucket.
@@ -318,6 +327,16 @@ echo "ERROR: (gcloud.storage.ls) HTTPError 503: Service Unavailable" > "$SANDBOX
 echo 'gh: This API operation needs the "repo" scope. To request it, run:  gh auth refresh -h github.com -s repo' > "$SANDBOX/gh-error"
 assert_not_absent "PostHog absent, then another error" "$no_state" MOCK_MORE_LINES="$SANDBOX/gcloud-error"
 assert_not_absent "gh 404, then another error" "$no_delete" MOCK_POSTHOG_STATE=1 MOCK_GH_404=1 MOCK_MORE_LINES="$SANDBOX/gh-error"
+assert_not_absent "another error, then gh 404" "$no_delete" MOCK_POSTHOG_STATE=1 MOCK_GH_404=1 MOCK_WARNING="$(cat "$SANDBOX/gh-error")"
+# Nor is an answer without the "absent" line: gh reports a lost connection without
+# its "gh:" prefix, and can fail without a word.
+assert_not_absent "gh connection error" "$no_delete" MOCK_POSTHOG_STATE=1 \
+  MOCK_GH_ERROR='Delete "https://api.github.com/repos/kathelix/catvox/environments/sbx": dial tcp 127.0.0.1:443: connect: connection refused'
+assert_not_absent "gh fails without output" "$no_delete" MOCK_POSTHOG_STATE=1 MOCK_GH_ERROR=
+assert_not_absent "gh 404 text inside another line" "$no_delete" MOCK_POSTHOG_STATE=1 MOCK_GH_ERROR='proxy: upstream said "gh: Not Found (HTTP 404)", retry later'
+# A missing state bucket is not "no PostHog state" either. (For real, step 2 stops
+# first: terraform init needs the bucket.)
+assert_not_absent "state bucket missing" "$no_state" MOCK_NO_STATE_BUCKET=1
 ok "an answer that does not prove absence aborts before the state bucket is touched"
 
 echo "PASS ($pass cases)"

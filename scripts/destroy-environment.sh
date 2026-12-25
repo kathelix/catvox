@@ -30,7 +30,8 @@
 #      state it holds, AND the GitHub cleanup — nothing recoverable runs after it).
 #
 # Idempotent: absent resources are skipped, so a re-run after a partial teardown
-# converges. Only not-found / no-state conditions are tolerated — a genuine
+# converges. The exception is the state bucket: steps 2 and 3 need it, so a run
+# without it aborts there. Only not-found / no-state conditions are tolerated — a genuine
 # failure (terraform destroy, a bucket that survives deletion or whose status
 # probe fails for any reason other than not-found, PostHog destroy while its
 # state exists, a PostHog state probe that fails for any reason other than an
