@@ -87,11 +87,20 @@ cp "$SANDBOX/bin/gcloud" "$SANDBOX/bin/make" "$SANDBOX/nogh/"
 for t in bash dirname grep; do ln -s "$(command -v "$t")" "$SANDBOX/nogh/$t"; done
 PATH_NOGH="$SANDBOX/nogh"
 
+# The xcconfig the script reads the tier from: one assignment per argument.
+CFG="$SANDBOX/sbx.xcconfig"
+tier_config() {
+  local value
+  printf '%s\n' "CATVOX_ENVIRONMENT = sbx" "CATVOX_PROJECT_ID = proj" "CATVOX_TF_STATE_BUCKET = catvox-tf-state-proj" > "$CFG"
+  for value in "$@"; do echo "CATVOX_ENVIRONMENT_PROTECTED = $value" >> "$CFG"; done
+}
+tier_config false
+
 run() {  # trailing KEY=val overrides
   : > "$DLOG"; : > "$DELETED"
   env -i PATH="$PATH_HERMETIC" DLOG="$DLOG" DELETED="$DELETED" \
     CATVOX_ENVIRONMENT=sbx CATVOX_PROJECT_ID=proj CATVOX_FUNCTION_REGION=us-central1 \
-    CATVOX_TF_STATE_BUCKET=catvox-tf-state-proj \
+    CATVOX_TF_STATE_BUCKET=catvox-tf-state-proj CATVOX_ENV_CONFIG="$CFG" \
     "$@" bash "$SCRIPT"
 }
 line_of() { grep -nF "$1" "$DLOG" | head -1 | cut -d: -f1; }
@@ -102,19 +111,21 @@ grep -q "make:terraform-destroy" "$DLOG" && fail "S1 must not destroy without CO
 ok "refuses without CONFIRM=destroy (nothing destroyed)"
 
 # 2. Protected + CONFIRM but no ALLOW_PROTECTED_DESTROY -> refuse.
-if run CATVOX_ENVIRONMENT_PROTECTED=true CONFIRM=destroy >"$SANDBOX/o2" 2>&1; then fail "S2 expected refusal"; fi
+tier_config true
+if run CONFIRM=destroy >"$SANDBOX/o2" 2>&1; then fail "S2 expected refusal"; fi
 grep -q "make:terraform-destroy" "$DLOG" && fail "S2 must not destroy a protected env without ack"
 grep -q "PROTECTED environment" "$SANDBOX/o2" || fail "S2 should explain the protected gate"
 ok "refuses protected env without ALLOW_PROTECTED_DESTROY"
 
 # 3. Protected + CONFIRM + mismatched ack -> refuse.
-if run CATVOX_ENVIRONMENT_PROTECTED=true CONFIRM=destroy ALLOW_PROTECTED_DESTROY=prod >/dev/null 2>&1; then
+if run CONFIRM=destroy ALLOW_PROTECTED_DESTROY=prod >/dev/null 2>&1; then
   fail "S3 expected refusal when ALLOW_PROTECTED_DESTROY != environment"
 fi
 grep -q "make:terraform-destroy" "$DLOG" && fail "S3 must not destroy with a mismatched ack"
 ok "refuses protected env when ack does not match the env name"
 
 # 4. Mutable + CONFIRM (no PostHog state) -> proceeds in order; PostHog skipped.
+tier_config false
 run CONFIRM=destroy >"$SANDBOX/o4" 2>&1 || fail "S4 mutable destroy should succeed: $(cat "$SANDBOX/o4")"
 grep -q "make:terraform-destroy" "$DLOG" || fail "S4 should run terraform destroy"
 grep -q "make:posthog-terraform-destroy" "$DLOG" && fail "S4 should skip PostHog when no state"
@@ -129,8 +140,10 @@ gcf=$(line_of "delbucket:gs://gcf-v2-sources-123456-us-central1"); st=$(line_of 
 ok "mutable destroy: empty raw -> tf destroy -> ... -> gh env -> state bucket last; PostHog skipped"
 
 # 5. Protected + CONFIRM + matching ack -> proceeds.
-run CATVOX_ENVIRONMENT_PROTECTED=true CONFIRM=destroy ALLOW_PROTECTED_DESTROY=sbx >"$SANDBOX/o5" 2>&1 \
+tier_config true
+run CONFIRM=destroy ALLOW_PROTECTED_DESTROY=sbx >"$SANDBOX/o5" 2>&1 \
   || fail "S5 protected destroy with matching ack should succeed: $(cat "$SANDBOX/o5")"
+tier_config false
 grep -q "make:terraform-destroy" "$DLOG" || fail "S5 should run terraform destroy"
 ok "protected env destroys with a matching ALLOW_PROTECTED_DESTROY"
 
@@ -223,5 +236,34 @@ fi
 grep -qF "could not determine the status of catvox-raw-videos-proj" "$SANDBOX/o16" || fail "S16 should report indeterminate status: $(cat "$SANDBOX/o16")"
 grep -q "make:terraform-destroy" "$DLOG" && fail "S16 must abort at step 1, before terraform destroy"
 ok "a 404 naming another bucket aborts (not read as absent)"
+
+# 17. A tier that is not certain -> refuse before anything is touched. Reading it
+# as mutable would skip the protected gate and empty the videos bucket.
+# ALLOW_PROTECTED_DESTROY is not a way round it.
+assert_tier_refused() {  # $1 = what makes it uncertain; trailing KEY=val overrides
+  local what="$1"; shift
+  if run "$@" CONFIRM=destroy ALLOW_PROTECTED_DESTROY=sbx >"$SANDBOX/o17" 2>&1; then
+    fail "S17 expected refusal: $what"
+  fi
+  grep -qF "its security tier is not certain" "$SANDBOX/o17" || fail "S17 should explain ($what): $(cat "$SANDBOX/o17")"
+  [[ ! -s "$DLOG" ]] || fail "S17 must refuse before any call ($what): $(cat "$DLOG")"
+}
+tier_config;            assert_tier_refused "undeclared"
+tier_config TRUE;       assert_tier_refused "non-canonical"
+tier_config false true; assert_tier_refused "false then true"
+tier_config true false; assert_tier_refused "true then false"
+tier_config "" true;    assert_tier_refused "blank then true"
+tier_config true;       assert_tier_refused "shell says false" CATVOX_ENVIRONMENT_PROTECTED=false
+rm -f "$CFG";           assert_tier_refused "no xcconfig"
+ok "refuses an environment whose tier is not certain, before touching anything"
+
+# 18. A mutable environment's name with another environment's project or state
+# bucket -> refuse. The tier read is not that project's, so the protected gate
+# would be skipped for whatever is destroyed.
+tier_config false
+assert_tier_refused "another project" CATVOX_PROJECT_ID=proj-protected
+assert_tier_refused "another state bucket" CATVOX_TF_STATE_BUCKET=catvox-tf-state-proj-protected
+assert_tier_refused "another environment's name" CATVOX_ENVIRONMENT=other
+ok "refuses a project, state bucket, or name that is not the one in the xcconfig"
 
 echo "PASS ($pass cases)"

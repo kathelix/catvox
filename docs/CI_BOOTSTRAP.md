@@ -68,8 +68,12 @@ Required secrets per environment:
 | Secret | Purpose |
 |---|---|
 | `TF_VAR_ALERT_EMAIL` | Terraform alert recipient. |
-| `TF_VAR_APP_CHECK_DEBUG_TOKEN` | Mutable / integration-safe environments only. |
+| `TF_VAR_APP_CHECK_DEBUG_TOKEN` | Mutable / integration-safe environments only. Terraform refuses it on a protected environment. |
 | `POSTHOG_API_KEY` | PostHog scoped personal API key for this environment's PostHog project. `make posthog-environment-provision` stores it after configuring/verifying the GitHub Environment. |
+
+Never create a repository-level secret with a name that a workflow reads. A job
+whose GitHub Environment lacks that secret silently falls back to the
+repository-level value, so one environment could run with another's credentials.
 
 Non-secret environment values are committed in
 `config/environments/<env>.xcconfig`. This includes `CATVOX_PROJECT_ID`,
@@ -111,7 +115,7 @@ authentication for the whole environment until an operator-local
    environment).
 3. For a protected environment, create a separate protected GitHub Environment
    (named to match the environment) with required reviewers.
-4. Keep repository-level cloud secrets empty or legacy-only; active cloud deploy
-   secrets should live on GitHub Environments.
+4. Store cloud and deploy secrets on GitHub Environments. Never create one at
+   repository level under a name that a workflow reads (see above).
 5. Do not store GCP service account keys in GitHub, locally, or in Terraform
    variables.

@@ -22,6 +22,11 @@
 #   - an App Check debug token (APP_CHECK_DEBUG_TOKEN, or one already in the
 #     tfvars file) is refused unless config/environments/<env>.xcconfig sets
 #     CATVOX_ENVIRONMENT_PROTECTED = false;
+#   - that xcconfig must declare the tier exactly once, true or false, even
+#     without a token, and a value in the shell must not contradict it. It must
+#     also name the CATVOX_ENVIRONMENT, CATVOX_PROJECT_ID, and
+#     CATVOX_TF_STATE_BUCKET of this run, so that a wrong environment name cannot
+#     lend another environment's tier to this project;
 #   - an existing terraform/core/env/<env>.tfvars is kept as-is, so a supplied
 #     ALERT_EMAIL or APP_CHECK_DEBUG_TOKEN that differs from it is refused
 #     rather than silently ignored; the file must be in the plain one-line form
@@ -185,27 +190,14 @@ refuse_unless_terraform_fmt_clean() {
 }
 
 # An App Check debug token lets any client that holds it pass App Check, so only
-# an environment whose committed xcconfig positively declares it mutable
-# (CATVOX_ENVIRONMENT_PROTECTED = false) may register one. A missing file, a
-# missing key, or any other value fails closed. $1 names where the token came
-# from, for the error message.
+# a mutable environment may register one. $1 names where the token came from, for
+# the error message.
 refuse_debug_token_unless_mutable() {
-  local origin="$1" tier
-  tier="$("${SCRIPT_DIR}/lib/read-xcconfig-value.sh" "${ENV_CONFIG}" CATVOX_ENVIRONMENT_PROTECTED)"
-  case "${tier}" in
-    false)
-      return 0
-      ;;
-    true)
-      echo "Refusing ${origin}: '${ENVIRONMENT}' is a protected environment (CATVOX_ENVIRONMENT_PROTECTED = true in ${ENV_CONFIG})." >&2
-      echo "Protected environments must not register an App Check debug token." >&2
-      ;;
-    *)
-      echo "Refusing ${origin}: cannot confirm '${ENVIRONMENT}' is a mutable environment." >&2
-      echo "${ENV_CONFIG} must exist and set CATVOX_ENVIRONMENT_PROTECTED = false (found: '${tier}')." >&2
-      ;;
-  esac
-  exit 1
+  if [[ "${TIER_PROTECTED}" != "false" ]]; then
+    echo "Refusing ${1}: '${ENVIRONMENT}' is a protected environment (CATVOX_ENVIRONMENT_PROTECTED = true in ${ENV_CONFIG})." >&2
+    echo "Protected environments must not register an App Check debug token." >&2
+    exit 1
+  fi
 }
 
 refuse_tfvars_mismatch() {  # $1 = supplied variable, $2 = tfvars key
@@ -386,6 +378,14 @@ fi
 # Billing: required up front. The state bucket below cannot be created on a
 # project without billing, and failing there leaves a half-built environment.
 require_value BILLING_ACCOUNT_ID "${BILLING_ACCOUNT_ID}"
+
+# Security tier. Every run needs it, with or without a token: Terraform has no
+# default for it, and the plan that would refuse runs only after the cloud
+# bootstrap.
+TIER_PROTECTED="$("${SCRIPT_DIR}/lib/read-environment-tier.sh" "${ENV_CONFIG}" "${ENVIRONMENT}" "${PROJECT_ID}" "${STATE_BUCKET}")" || {
+  echo "Refusing to create '${ENVIRONMENT}': its security tier is not certain." >&2
+  exit 1
+}
 
 # App Check debug token and the private tfvars values.
 if [[ -n "${APP_CHECK_DEBUG_TOKEN}" ]]; then

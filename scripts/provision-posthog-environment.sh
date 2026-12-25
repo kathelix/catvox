@@ -14,6 +14,8 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 cd "${REPO_ROOT}"
 
 ENVIRONMENT="${CATVOX_ENVIRONMENT:?CATVOX_ENVIRONMENT is required}"
+PROJECT_ID="${CATVOX_PROJECT_ID:?CATVOX_PROJECT_ID is required}"
+STATE_BUCKET="${CATVOX_TF_STATE_BUCKET:?CATVOX_TF_STATE_BUCKET is required}"
 ENV_CONFIG="${CATVOX_ENV_CONFIG:-config/environments/${ENVIRONMENT}.xcconfig}"
 REPO="${GITHUB_REPO:-kathelix/catvox}"
 
@@ -31,13 +33,15 @@ if [[ ! -f "$ENV_CONFIG" ]]; then
   exit 1
 fi
 
+# Before the fragment below replaces any value inherited from the shell.
+tier_protected="$(scripts/lib/read-environment-tier.sh "$ENV_CONFIG" "$ENVIRONMENT" "$PROJECT_ID" "$STATE_BUCKET")"
+
 config_fragment="$(mktemp)"
 trap 'rm -f "$config_fragment"' EXIT
 scripts/lib/emit-xcconfig-env.sh --format=sh "$ENV_CONFIG" > "$config_fragment"
 # shellcheck source=/dev/null
 . "$config_fragment"
 
-: "${CATVOX_ENVIRONMENT_PROTECTED:?CATVOX_ENVIRONMENT_PROTECTED must be set in ${ENV_CONFIG}}"
 : "${CATVOX_GCP_WIF_GITHUB_REF:=}"
 
 if [[ -z "${POSTHOG_API_KEY:-}" ]]; then
@@ -56,7 +60,7 @@ fi
 
 echo "Configuring GitHub Environment '${ENVIRONMENT}' before storing PostHog credentials..."
 CATVOX_ENVIRONMENT="$ENVIRONMENT" \
-CATVOX_ENVIRONMENT_PROTECTED="$CATVOX_ENVIRONMENT_PROTECTED" \
+CATVOX_ENVIRONMENT_PROTECTED="$tier_protected" \
 CATVOX_GCP_WIF_GITHUB_REF="$CATVOX_GCP_WIF_GITHUB_REF" \
 GITHUB_ENVIRONMENT_REVIEWERS="${GITHUB_ENVIRONMENT_REVIEWERS:-}" \
 GITHUB_REPO="$REPO" \

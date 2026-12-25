@@ -358,7 +358,7 @@ Per-environment conventions:
 
 ### 7.3 Current Environments
 
-`CATVOX_ENVIRONMENT_PROTECTED` (`true`/`false`) is the single config switch that classifies an environment's security tier (ADR-0026): a **mutable** environment keeps the developer path frictionless, a **protected** environment is secure-by-default.
+`CATVOX_ENVIRONMENT_PROTECTED` (`true`/`false`) is the single config switch that classifies an environment's security tier (ADR-0026): a **mutable** environment keeps the developer path frictionless, a **protected** environment is secure-by-default. Everything that acts on the tier reads it from the xcconfig through `scripts/lib/read-environment-tier.sh`, never from the Makefile's cached values, and Terraform receives it as `environment_protected`, which has no default. An environment whose tier is not certain cannot be created or destroyed, and neither of its Terraform roots can be initialized, planned, or applied through `make`: the key must be assigned exactly once, `true` or `false`, and a value in the shell or on the `make` command line must not contradict it. The tier covers only the environment name, project ID, and state bucket in the same xcconfig, so every command that checks the tier also refuses any other value for those three. Both Terraform roots use that one bucket.
 
 The roster below is the single source of truth for the environments that currently exist — **one row per environment**, so adding or removing an environment is a single-line edit. Each column is one way environments differ; the rest of this section, and the other documents, refer to environments by tier rather than by name.
 
@@ -379,7 +379,7 @@ Each column is governed by one config key or mechanism. The table below records 
 | WIF ref scope | `CATVOX_GCP_WIF_GITHUB_REF` | yes | ADR-0024 |
 | iOS app deletion policy | `CATVOX_FIREBASE_IOS_APP_DELETION_POLICY` | yes | ADR-0026 |
 | Integration-safe | `CATVOX_INTEGRATION_SAFE_ENVIRONMENTS` | yes | ADR-0026 |
-| App Check debug token | `TF_VAR_APP_CHECK_DEBUG_TOKEN` presence | no | ADR-0026 |
+| App Check debug token | `TF_VAR_APP_CHECK_DEBUG_TOKEN` presence; Terraform refuses it on the protected tier | no | ADR-0026 |
 | GitHub Environment protection | `make configure-github-environment` | no | ADR-0024 |
 | First Terraform apply | operator runbook | no | ADR-0024 |
 | Promotion path | CI/CD pipeline (§8) | no | runbook |
