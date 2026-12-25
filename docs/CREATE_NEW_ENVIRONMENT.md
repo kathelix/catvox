@@ -356,8 +356,9 @@ Environment Model section of `docs/TRD.md` (ADR-0025).
 
 **Environment security tier (`CATVOX_ENVIRONMENT_PROTECTED`).** `true` for protected
 environments, `false` for mutable. Set it before the first `make environment-create`:
-that script, `make environment-destroy`, and every core Terraform plan, apply, import,
-or destroy refuse an environment that does not assign it exactly once. A value exported
+that script, `make environment-destroy`, and every `make` target that initializes, plans,
+applies, imports into, or destroys a Terraform root refuse an environment that does not
+assign it exactly once. A value exported
 in the shell never overrides the file; one that contradicts it is refused. The tier
 covers only the `CATVOX_ENVIRONMENT`, `CATVOX_PROJECT_ID`, and `CATVOX_TF_STATE_BUCKET`
 in the same file, so a run that would use any other is refused too. Terraform also

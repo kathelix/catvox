@@ -178,11 +178,13 @@ case_missing_config_requires_explicit_project_id() {
 
 tier_bin="${tmpdir}/tier-bin"
 tier_log="${tmpdir}/tier-calls.log"
+tier_args="${tmpdir}/tier-args.log"   # the same calls with all their arguments
 tier_cfg="${tmpdir}/tier.xcconfig"
 tier_cache="${tmpdir}/tier-cache"
 mkdir -p "$tier_bin"
 for tool in terraform gcloud gh; do
-  printf '#!/usr/bin/env bash\necho "%s $1 tier=[${TF_VAR_environment_protected-unset}]" >> "%s"\n' "$tool" "$tier_log" > "${tier_bin}/${tool}"
+  printf '#!/usr/bin/env bash\necho "%s $1 tier=[${TF_VAR_environment_protected-unset}]" >> "%s"\necho "%s $*" >> "%s"\n' \
+    "$tool" "$tier_log" "$tool" "$tier_args" > "${tier_bin}/${tool}"
   chmod +x "${tier_bin}/${tool}"
 done
 
@@ -199,6 +201,7 @@ tier_make() {
   local shell_tier=(-u CATVOX_ENVIRONMENT_PROTECTED)
   if [[ -n "${TIER_SHELL+set}" ]]; then shell_tier=("CATVOX_ENVIRONMENT_PROTECTED=${TIER_SHELL}"); fi
   : > "$tier_log"
+  : > "$tier_args"
   env -u MAKEFLAGS -u MAKELEVEL "${shell_tier[@]}" PATH="${tier_bin}:$PATH" make "$@" \
     CATVOX_ENVIRONMENT=tiertest "CATVOX_ENV_CONFIG=$tier_cfg" "CATVOX_ENV_CACHE_DIR=$tier_cache" \
     > "${tmpdir}/tier.out" 2>&1
@@ -207,8 +210,10 @@ tier_make() {
 # Every target that acts on the tier stops before any tool runs.
 expect_tier_refused() {  # $1 = scenario; the rest are extra make arguments
   local scenario="$1" target; shift
-  for target in terraform-plan terraform-ci-plan "terraform-apply CONFIRM=apply" terraform-ci-apply \
+  for target in terraform-init terraform-plan terraform-ci-plan "terraform-apply CONFIRM=apply" terraform-ci-apply \
     "terraform-import ADDRESS=a ID=b" "terraform-destroy CONFIRM=destroy" \
+    posthog-terraform-init posthog-terraform-plan posthog-terraform-ci-plan \
+    "posthog-terraform-apply CONFIRM=apply" posthog-terraform-ci-apply \
     "posthog-terraform-destroy CONFIRM=destroy" "environment-destroy CONFIRM=destroy" \
     configure-github-environment; do
     # shellcheck disable=SC2086 # a target with its own arguments
@@ -305,15 +310,44 @@ case_tier_of_another_environment_is_refused() {
   write_tier_config false
   expect_tier_refused "project on the command line" CATVOX_PROJECT_ID=proj-protected || return 1
   CATVOX_PROJECT_ID=proj-protected expect_tier_refused "project in the shell" || return 1
-  expect_tier_refused "state bucket" CATVOX_TF_STATE_BUCKET=catvox-tf-state-proj-protected \
-    CATVOX_POSTHOG_TF_STATE_BUCKET=catvox-tf-state-proj-protected || return 1
-  if tier_make posthog-terraform-destroy CONFIRM=destroy CATVOX_POSTHOG_TF_STATE_BUCKET=catvox-tf-state-proj-protected \
+  expect_tier_refused "state bucket" CATVOX_TF_STATE_BUCKET=catvox-tf-state-proj-protected || return 1
+  if POSTHOG_API_KEY=phx_test tier_make posthog-environment-provision CATVOX_TF_STATE_BUCKET=catvox-tf-state-proj-protected \
     || [[ -s "$tier_log" ]]; then
-    note "PostHog destroy used another state bucket; calls: $(cat "$tier_log")"
+    note "PostHog provisioning used another state bucket; calls: $(cat "$tier_args")"
     return 1
   fi
   sed -i.bak 's/^CATVOX_ENVIRONMENT = .*/CATVOX_ENVIRONMENT = other/' "$tier_cfg"
   expect_tier_refused "config of another environment" || return 1
+}
+
+# The PostHog root once had its own bucket variable. Set to another environment's
+# bucket, it passed the tier check and reached an auto-approved apply there.
+expect_posthog_bucket() {  # $1 = scenario, $2 = last Terraform command; the rest are make arguments
+  local scenario="$1" last="$2" inits; shift 2
+  # Provisioning still fails in its last step: the stand-ins have no outputs.
+  POSTHOG_API_KEY=phx_test tier_make "$@"
+  inits="$(grep '^terraform init ' "$tier_args")"
+  if [[ -z "$inits" ]] || ! grep -q "^terraform ${last} " "$tier_args" \
+    || grep -qvF -- '-backend-config=bucket=catvox-tf-state-proj -backend-config=prefix=posthog/state' <<<"$inits"; then
+    note "${scenario}: expected init on catvox-tf-state-proj, then ${last}; calls: $(cat "$tier_args"); output: $(cat "${tmpdir}/tier.out")"
+    return 1
+  fi
+}
+
+case_posthog_uses_the_checked_state_bucket() {
+  local other=catvox-tf-state-proj-protected
+  # No deploy branch: provisioning would read the branch policy back from GitHub,
+  # which the gh stand-in cannot answer.
+  write_tier_config false; sed -i.bak '/^CATVOX_GCP_WIF_GITHUB_REF/d' "$tier_cfg"
+  expect_posthog_bucket "provision" apply posthog-environment-provision || return 1
+  expect_posthog_bucket "provision, command line" apply \
+    posthog-environment-provision "CATVOX_POSTHOG_TF_STATE_BUCKET=$other" || return 1
+  expect_posthog_bucket "destroy, command line" destroy \
+    posthog-terraform-destroy CONFIRM=destroy "CATVOX_POSTHOG_TF_STATE_BUCKET=$other" || return 1
+  CATVOX_POSTHOG_TF_STATE_BUCKET="$other" expect_posthog_bucket "provision, shell" apply \
+    posthog-environment-provision || return 1
+  CATVOX_POSTHOG_TF_STATE_BUCKET="$other" expect_posthog_bucket "destroy, shell" destroy \
+    posthog-terraform-destroy CONFIRM=destroy || return 1
 }
 
 # With nothing to compare against, a match would prove nothing.
@@ -403,6 +437,7 @@ run_case stale_tier_cache_without_config_is_refused
 run_case stale_tier_cache_with_preserved_mtime_is_ignored
 run_case conflicting_tier_is_refused
 run_case tier_of_another_environment_is_refused
+run_case posthog_uses_the_checked_state_bucket
 run_case unset_project_is_refused
 run_case stale_project_cache_is_refused
 run_case single_root_destroys_need_the_protected_ack

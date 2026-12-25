@@ -73,14 +73,14 @@ CATVOX_TFVARS_PATH ?= $(CATVOX_TF_VARS_FILE)
 CATVOX_FIREBASE_PLIST_OUTPUT ?= CatVox/Resources/Firebase/GoogleService-Info-$(CATVOX_ENVIRONMENT).plist
 
 # PostHog Terraform root (see ADR-0020). State lives in the matching environment's
-# GCS bucket with prefix `posthog/state`. There is no env/<env>.tfvars file —
+# GCS bucket, CATVOX_TF_STATE_BUCKET, with prefix `posthog/state`. It has no bucket
+# variable of its own: the tier check covers that one bucket. There is no env/<env>.tfvars file —
 # per-environment values are sourced from config/environments/<env>.xcconfig
 # via the include above. The matching GitHub Environment supplies only the
 # PostHog API key. The CATVOX_POSTHOG_TF_VARS_FILE pointer is retained only so
 # future slices can opt back into a tfvars file if needed; it is unset by default.
 CATVOX_POSTHOG_API_HOST ?= $(if $(CATVOX_POSTHOG_API_HOST_NAME),https://$(CATVOX_POSTHOG_API_HOST_NAME),)
 CATVOX_POSTHOG_TF_VARS_FILE ?=
-CATVOX_POSTHOG_TF_STATE_BUCKET ?= $(CATVOX_TF_STATE_BUCKET)
 CATVOX_POSTHOG_TF_STATE_PREFIX ?= posthog/state
 CATVOX_POSTHOG_TF_INIT_FLAGS ?= -reconfigure
 
@@ -89,8 +89,7 @@ CATVOX_POSTHOG_TF_INIT_FLAGS ?= -reconfigure
 # duplicate value. The script reads the xcconfig itself and prints nothing when
 # the tier is not certain, or the environment, project, or state bucket this run
 # would use is not the one in that file. Terraform refuses an empty tier.
-catvox_tier_for_bucket = $$("$(CURDIR)/scripts/lib/read-environment-tier.sh" "$(CATVOX_ENV_CONFIG)" "$(CATVOX_ENVIRONMENT)" "$(CATVOX_PROJECT_ID)" "$(1)")
-catvox_environment_tier = $(call catvox_tier_for_bucket,$(CATVOX_TF_STATE_BUCKET))
+catvox_environment_tier = $$("$(CURDIR)/scripts/lib/read-environment-tier.sh" "$(CATVOX_ENV_CONFIG)" "$(CATVOX_ENVIRONMENT)" "$(CATVOX_PROJECT_ID)" "$(CATVOX_TF_STATE_BUCKET)")
 
 catvox_tf_vars_rel = $(patsubst terraform/core/%,%,$(CATVOX_TF_VARS_FILE))
 catvox_tf_backend_args = -backend-config="bucket=$(CATVOX_TF_STATE_BUCKET)" -backend-config="prefix=$(CATVOX_TF_STATE_PREFIX)"
@@ -98,7 +97,7 @@ catvox_tf_var_file_arg = $(if $(wildcard $(CATVOX_TF_VARS_FILE)),-var-file="$(ca
 catvox_tf_env_args = TF_VAR_environment_name="$(CATVOX_ENVIRONMENT)" TF_VAR_environment_protected="$(catvox_environment_tier)" TF_VAR_project_id="$(CATVOX_PROJECT_ID)" TF_VAR_region="$(CATVOX_FUNCTION_REGION)" TF_VAR_firestore_location="$(CATVOX_FIRESTORE_LOCATION)" TF_VAR_tf_state_bucket="$(CATVOX_TF_STATE_BUCKET)" TF_VAR_firebase_ios_bundle_id="$(CATVOX_IOS_BUNDLE_ID)" TF_VAR_firebase_ios_app_display_name="$(CATVOX_FIREBASE_IOS_APP_DISPLAY_NAME)" TF_VAR_firebase_ios_app_deletion_policy="$(CATVOX_FIREBASE_IOS_APP_DELETION_POLICY)" TF_VAR_firebase_apple_team_id="$(CATVOX_FIREBASE_APPLE_TEAM_ID)" TF_VAR_manage_gcf_sources_bucket_iam="$(CATVOX_MANAGE_GCF_SOURCES_BUCKET_IAM)" TF_VAR_github_ref="$(CATVOX_GCP_WIF_GITHUB_REF)" TF_VAR_firestore_app_check_enforcement="$(CATVOX_FIREBASE_FIRESTORE_APP_CHECK_ENFORCEMENT)"
 
 catvox_posthog_tf_vars_rel = $(patsubst terraform/posthog/%,%,$(CATVOX_POSTHOG_TF_VARS_FILE))
-catvox_posthog_tf_backend_args = -backend-config="bucket=$(CATVOX_POSTHOG_TF_STATE_BUCKET)" -backend-config="prefix=$(CATVOX_POSTHOG_TF_STATE_PREFIX)"
+catvox_posthog_tf_backend_args = -backend-config="bucket=$(CATVOX_TF_STATE_BUCKET)" -backend-config="prefix=$(CATVOX_POSTHOG_TF_STATE_PREFIX)"
 catvox_posthog_tf_var_file_arg = $(if $(and $(CATVOX_POSTHOG_TF_VARS_FILE),$(wildcard $(CATVOX_POSTHOG_TF_VARS_FILE))),-var-file="$(catvox_posthog_tf_vars_rel)",)
 catvox_posthog_tf_env_args = TF_VAR_environment_name="$(CATVOX_ENVIRONMENT)" TF_VAR_posthog_api_host="$(CATVOX_POSTHOG_API_HOST)" TF_VAR_posthog_project_id="$(CATVOX_POSTHOG_PROJECT_ID)" TF_VAR_posthog_organization_id="$(CATVOX_POSTHOG_ORGANIZATION_ID)"
 
@@ -118,7 +117,7 @@ define catvox_require_destroy_ack
 		printf 'Refusing to run %s. Re-run as: make %s CONFIRM=destroy\n' "$(1)" "$(1)" >&2; \
 		exit 1; \
 	fi; \
-	tier="$(call catvox_tier_for_bucket,$(2))" || exit 1; \
+	tier="$(catvox_environment_tier)" || exit 1; \
 	if [[ "$$tier" != "false" && "$(ALLOW_PROTECTED_DESTROY)" != "$(CATVOX_ENVIRONMENT)" ]]; then \
 		printf '%s is a PROTECTED environment. Refusing to run %s without ALLOW_PROTECTED_DESTROY=%s.\n' "$(CATVOX_ENVIRONMENT)" "$(1)" "$(CATVOX_ENVIRONMENT)" >&2; \
 		exit 1; \
@@ -438,7 +437,7 @@ terraform-check-env-paths:
 check-environment-tier:
 	@tier="$(catvox_environment_tier)"
 
-terraform-init: terraform-check-env-paths
+terraform-init: terraform-check-env-paths check-environment-tier
 	@cd terraform/core && terraform init $(CATVOX_TF_INIT_FLAGS) $(catvox_tf_backend_args)
 
 terraform-validate: terraform-check-env-paths
@@ -489,10 +488,11 @@ terraform-import: terraform-check-env-paths check-environment-tier
 	@cd terraform/core && $(catvox_tf_env_args) GOOGLE_CLOUD_QUOTA_PROJECT="$(CATVOX_PROJECT_ID)" terraform import -no-color $(catvox_tf_var_file_arg) "$(ADDRESS)" "$(ID)"
 
 # Destroy the core Terraform-managed resources for an environment. Gated on
-# CONFIRM=destroy, plus ALLOW_PROTECTED_DESTROY=<env> when protected. Invoked by scripts/destroy-environment.sh after its own safety
-# checks; the iOS app honours its deletion_policy (ABANDON/DELETE) here.
+# CONFIRM=destroy, plus ALLOW_PROTECTED_DESTROY=<env> when protected. Invoked by
+# scripts/destroy-environment.sh after its own safety checks; the iOS app honours
+# its deletion_policy (ABANDON/DELETE) here.
 terraform-destroy: terraform-check-env-paths
-	$(call catvox_require_destroy_ack,terraform-destroy,$(CATVOX_TF_STATE_BUCKET))
+	$(call catvox_require_destroy_ack,terraform-destroy)
 	@cd terraform/core && $(catvox_tf_env_args) GOOGLE_CLOUD_QUOTA_PROJECT="$(CATVOX_PROJECT_ID)" terraform init $(CATVOX_TF_INIT_FLAGS) $(catvox_tf_backend_args)
 	@cd terraform/core && $(catvox_tf_env_args) GOOGLE_CLOUD_QUOTA_PROJECT="$(CATVOX_PROJECT_ID)" terraform destroy -auto-approve -no-color $(catvox_tf_var_file_arg)
 
@@ -502,13 +502,13 @@ posthog-terraform-fmt-check:
 posthog-terraform-check-env-paths:
 	$(call catvox_require_env_path,CATVOX_POSTHOG_TF_VARS_FILE,.tfvars)
 
-posthog-terraform-init: posthog-terraform-check-env-paths
+posthog-terraform-init: posthog-terraform-check-env-paths check-environment-tier
 	@cd terraform/posthog && terraform init $(CATVOX_POSTHOG_TF_INIT_FLAGS) $(catvox_posthog_tf_backend_args)
 
 posthog-terraform-validate:
 	@cd terraform/posthog && terraform validate -no-color
 
-posthog-terraform-plan: posthog-terraform-check-env-paths
+posthog-terraform-plan: posthog-terraform-check-env-paths check-environment-tier
 	@cd terraform/posthog && terraform fmt -check -recursive
 	@cd terraform/posthog && terraform init $(CATVOX_POSTHOG_TF_INIT_FLAGS) $(catvox_posthog_tf_backend_args)
 	@cd terraform/posthog && terraform validate -no-color
@@ -517,13 +517,13 @@ posthog-terraform-plan: posthog-terraform-check-env-paths
 # CI-only plan. See terraform-ci-plan above for the -detailed-exitcode +
 # CATVOX_TF_DETAILED_EXITCODE marker contract the plan workflow relies on to skip
 # the PR comment on no-change runs.
-posthog-terraform-ci-plan: posthog-terraform-check-env-paths
+posthog-terraform-ci-plan: posthog-terraform-check-env-paths check-environment-tier
 	@cd terraform/posthog && $(catvox_posthog_tf_env_args) terraform plan -detailed-exitcode -no-color $(catvox_posthog_tf_var_file_arg); \
 		code=$$?; \
 		echo "CATVOX_TF_DETAILED_EXITCODE=$$code"; \
 		[ "$$code" = "2" ] && exit 0 || exit "$$code"
 
-posthog-terraform-apply: posthog-terraform-check-env-paths
+posthog-terraform-apply: posthog-terraform-check-env-paths check-environment-tier
 	@if [[ "$(CONFIRM)" != "apply" ]]; then \
 		printf 'Refusing to run PostHog Terraform apply. Re-run as: make posthog-terraform-apply CONFIRM=apply\n' >&2; \
 		exit 1; \
@@ -532,7 +532,7 @@ posthog-terraform-apply: posthog-terraform-check-env-paths
 	@cd terraform/posthog && $(catvox_posthog_tf_env_args) terraform plan -no-color $(catvox_posthog_tf_var_file_arg)
 	@cd terraform/posthog && $(catvox_posthog_tf_env_args) terraform apply -no-color $(catvox_posthog_tf_var_file_arg)
 
-posthog-terraform-ci-apply: posthog-terraform-check-env-paths
+posthog-terraform-ci-apply: posthog-terraform-check-env-paths check-environment-tier
 	@cd terraform/posthog && $(catvox_posthog_tf_env_args) terraform apply -auto-approve -no-color $(catvox_posthog_tf_var_file_arg)
 
 posthog-environment-provision:
@@ -548,7 +548,7 @@ posthog-environment-provision:
 # CONFIRM=destroy, plus ALLOW_PROTECTED_DESTROY=<env> when protected. Tolerant of an empty/uninitialised root during first
 # bootstrap or after a previous teardown.
 posthog-terraform-destroy: posthog-terraform-check-env-paths
-	$(call catvox_require_destroy_ack,posthog-terraform-destroy,$(CATVOX_POSTHOG_TF_STATE_BUCKET))
+	$(call catvox_require_destroy_ack,posthog-terraform-destroy)
 	@cd terraform/posthog && terraform init $(CATVOX_POSTHOG_TF_INIT_FLAGS) $(catvox_posthog_tf_backend_args)
 	@cd terraform/posthog && $(catvox_posthog_tf_env_args) terraform destroy -auto-approve -no-color $(catvox_posthog_tf_var_file_arg)
 

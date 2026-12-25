@@ -176,7 +176,7 @@ if posthog_ls="$(gcloud storage ls "$posthog_glob" 2>&1)"; then
     CATVOX_ENVIRONMENT="$ENVIRONMENT" \
     CATVOX_ENV_CONFIG="$ENV_CONFIG" \
     CATVOX_PROJECT_ID="$PROJECT_ID" \
-    CATVOX_POSTHOG_TF_STATE_BUCKET="$STATE_BUCKET" \
+    CATVOX_TF_STATE_BUCKET="$STATE_BUCKET" \
     ALLOW_PROTECTED_DESTROY="$ALLOW_PROTECTED_DESTROY"
 elif printf '%s' "$posthog_ls" | grep -qiE 'matched no objects|not found|does not exist'; then
   echo "  no PostHog state under ${posthog_glob}; skipping"
