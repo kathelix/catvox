@@ -170,6 +170,8 @@ posthog_glob="gs://${STATE_BUCKET}/${POSTHOG_STATE_PREFIX}/**"
 # state": objects present -> destroy (fail-hard); an empty prefix (the listing
 # positively matched nothing) -> skip; any other probe failure (transient/auth/
 # permission) -> abort, rather than skip-then-delete the bucket and orphan state.
+# Match with a here-string, here and in step 5: with `printf … | grep -q`, printf
+# can die of SIGPIPE at the match, and pipefail then reads "absent" as an error.
 if posthog_ls="$(gcloud storage ls "$posthog_glob" 2>&1)"; then
   echo "  PostHog state present — destroying (a failure aborts before the state bucket is deleted)"
   make posthog-terraform-destroy CONFIRM=destroy \
@@ -178,7 +180,7 @@ if posthog_ls="$(gcloud storage ls "$posthog_glob" 2>&1)"; then
     CATVOX_PROJECT_ID="$PROJECT_ID" \
     CATVOX_TF_STATE_BUCKET="$STATE_BUCKET" \
     ALLOW_PROTECTED_DESTROY="$ALLOW_PROTECTED_DESTROY"
-elif printf '%s' "$posthog_ls" | grep -qiE 'matched no objects|not found|does not exist'; then
+elif grep -qiE 'matched no objects|not found|does not exist' <<< "$posthog_ls"; then
   echo "  no PostHog state under ${posthog_glob}; skipping"
 else
   echo "  ERROR: could not determine PostHog state — the probe failed: ${posthog_ls}" >&2
@@ -205,7 +207,7 @@ fi
 echo "5/6 Deleting GitHub Environment '${ENVIRONMENT}' ..."
 if gh_out="$(gh api --method DELETE "repos/${REPO}/environments/${ENVIRONMENT}" 2>&1)"; then
   echo "  deleted"
-elif printf '%s' "$gh_out" | grep -qiE 'HTTP 404|Not Found'; then
+elif grep -qiE 'HTTP 404|Not Found' <<< "$gh_out"; then
   echo "  not present or already deleted; skipping"
 else
   echo "  ERROR: could not delete the '${ENVIRONMENT}' GitHub Environment: ${gh_out}" >&2

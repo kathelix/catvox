@@ -30,12 +30,14 @@ gsurl=""
 for a in "$@"; do case "$a" in gs://*) gsurl="$a";; esac; done
 bkt="${gsurl#gs://}"; bkt="${bkt%%/*}"
 args="$*"
+# MOCK_MORE_LINES names a file of unrelated lines to print after an error.
+more() { [[ -z "${MOCK_MORE_LINES:-}" ]] || cat "$MOCK_MORE_LINES" >&2; }
 case "$args" in
   *"projects describe"*) printf '%s\n' "${MOCK_PROJECT_NUMBER-123456}";;
   *"storage ls"*)  # PostHog state existence probe (3-way, like real gcloud)
     [[ -n "${MOCK_POSTHOG_STATE:-}" ]] && { echo "${gsurl%/**}/default.tfstate"; exit 0; }
     [[ -n "${MOCK_POSTHOG_LS_FAIL:-}" ]] && { echo "ERROR: (gcloud.storage.ls) [ci@example.com] does not have permission to access b instance [$bkt] (or it may not exist): ci@example.com does not have storage.objects.list access to the Google Cloud Storage bucket. Permission 'storage.objects.list' denied on resource '//storage.googleapis.com/projects/_/buckets/$bkt' (or it may not exist). This command is authenticated as ci@example.com which is the active account specified by the [core/account] property." >&2; exit 1; }
-    echo "ERROR: (gcloud.storage.ls) One or more URLs matched no objects." >&2; exit 1;;
+    echo "ERROR: (gcloud.storage.ls) One or more URLs matched no objects." >&2; more; exit 1;;
   *"storage buckets describe"*)
     # MOCK_DESCRIBE_ERROR: the 403 for a bucket this account cannot read, for
     # the bucket MOCK_DESCRIBE_ERROR_FOR names (every bucket when empty).
@@ -69,7 +71,7 @@ SH
 cat > "$SANDBOX/bin/gh" <<'SH'
 #!/usr/bin/env bash
 [[ -n "${MOCK_GH_403:-}" ]] && { echo "gh: Forbidden (HTTP 403)" >&2; exit 1; }
-[[ -n "${MOCK_GH_404:-}" ]] && { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+[[ -n "${MOCK_GH_404:-}" ]] && { echo "gh: Not Found (HTTP 404)" >&2; [[ -z "${MOCK_MORE_LINES:-}" ]] || cat "$MOCK_MORE_LINES" >&2; exit 1; }
 echo "gh-delenv" >> "$DLOG"
 exit 0
 SH
@@ -178,6 +180,18 @@ ok "a bucket that survives deletion aborts loudly (not masked)"
 run CONFIRM=destroy MOCK_GH_404=1 >"$SANDBOX/o10" 2>&1 || fail "S10 should tolerate a 404: $(cat "$SANDBOX/o10")"
 grep -q "not present or already deleted" "$SANDBOX/o10" || fail "S10 should report the env as already gone"
 ok "gh Environment 404 is tolerated"
+
+# 10b. Regression: as 10, but ~1 MB more follows both "absent" answers (the
+# PostHog probe's and gh's). The old `printf "$out" | grep -q` stopped reading at
+# the match, printf died of SIGPIPE, and pipefail turned the hit into a miss: the
+# teardown aborted halfway, after terraform destroy, over something already gone.
+awk 'BEGIN { for (i = 0; i < 20000; i++) printf "unrelated-line-%d-that-matches-none-of-the-checks\n", i }' > "$SANDBOX/more-lines"
+run CONFIRM=destroy MOCK_GH_404=1 MOCK_MORE_LINES="$SANDBOX/more-lines" >"$SANDBOX/o10b" 2>&1 \
+  || fail "S10b should read both long answers as absent: $(grep -v '^unrelated-line' "$SANDBOX/o10b")"
+grep -qF "no PostHog state under" "$SANDBOX/o10b" || fail "S10b should skip PostHog: $(grep -v '^unrelated-line' "$SANDBOX/o10b")"
+grep -qF "not present or already deleted" "$SANDBOX/o10b" || fail "S10b should report the env as already gone: $(grep -v '^unrelated-line' "$SANDBOX/o10b")"
+grep -qF "delbucket:gs://catvox-tf-state-proj" "$DLOG" || fail "S10b should reach state-bucket deletion"
+ok "an absent answer followed by a lot of output is still read as absent (no SIGPIPE abort)"
 
 # 11. [P2 fix] gh DELETE 403 -> abort (do not report success).
 if run CONFIRM=destroy MOCK_GH_403=1 >"$SANDBOX/o11" 2>&1; then
