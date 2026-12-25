@@ -30,13 +30,16 @@ gsurl=""
 for a in "$@"; do case "$a" in gs://*) gsurl="$a";; esac; done
 bkt="${gsurl#gs://}"; bkt="${bkt%%/*}"
 args="$*"
-# MOCK_MORE_LINES names a file of unrelated lines to print after an error.
+# MOCK_WARNING is a line to print before an error, and MOCK_MORE_LINES names a
+# file of lines to print after one.
+warning() { [[ -z "${MOCK_WARNING:-}" ]] || echo "$MOCK_WARNING" >&2; }
 more() { [[ -z "${MOCK_MORE_LINES:-}" ]] || cat "$MOCK_MORE_LINES" >&2; }
 case "$args" in
   *"projects describe"*) printf '%s\n' "${MOCK_PROJECT_NUMBER-123456}";;
   *"storage ls"*)  # PostHog state existence probe (3-way, like real gcloud)
     [[ -n "${MOCK_POSTHOG_STATE:-}" ]] && { echo "${gsurl%/**}/default.tfstate"; exit 0; }
-    [[ -n "${MOCK_POSTHOG_LS_FAIL:-}" ]] && { echo "ERROR: (gcloud.storage.ls) [ci@example.com] does not have permission to access b instance [$bkt] (or it may not exist): ci@example.com does not have storage.objects.list access to the Google Cloud Storage bucket. Permission 'storage.objects.list' denied on resource '//storage.googleapis.com/projects/_/buckets/$bkt' (or it may not exist). This command is authenticated as ci@example.com which is the active account specified by the [core/account] property." >&2; exit 1; }
+    warning
+    [[ -n "${MOCK_POSTHOG_LS_FAIL:-}" ]] && { echo "ERROR: (gcloud.storage.ls) [ci@example.com] does not have permission to access b instance [$bkt] (or it may not exist): ci@example.com does not have storage.objects.list access to the Google Cloud Storage bucket. Permission 'storage.objects.list' denied on resource '//storage.googleapis.com/projects/_/buckets/$bkt' (or it may not exist). This command is authenticated as ci@example.com which is the active account specified by the [core/account] property." >&2; more; exit 1; }
     echo "ERROR: (gcloud.storage.ls) One or more URLs matched no objects." >&2; more; exit 1;;
   *"storage buckets describe"*)
     # MOCK_DESCRIBE_ERROR: the 403 for a bucket this account cannot read, for
@@ -70,8 +73,17 @@ SH
 
 cat > "$SANDBOX/bin/gh" <<'SH'
 #!/usr/bin/env bash
-[[ -n "${MOCK_GH_403:-}" ]] && { echo "gh: Forbidden (HTTP 403)" >&2; exit 1; }
-[[ -n "${MOCK_GH_404:-}" ]] && { echo "gh: Not Found (HTTP 404)" >&2; [[ -z "${MOCK_MORE_LINES:-}" ]] || cat "$MOCK_MORE_LINES" >&2; exit 1; }
+# As in gh 2.106.1, a failed request prints the response body to stdout, without a
+# newline, and "gh: <message> (HTTP <status>)" to stderr.
+request_failed() {  # $1 = message, $2 = status
+  [[ -z "${MOCK_WARNING:-}" ]] || echo "$MOCK_WARNING" >&2
+  printf '{"message":"%s","documentation_url":"https://docs.github.com/rest","status":"%s"}' "$1" "$2"
+  echo "gh: $1 (HTTP $2)" >&2
+  [[ -z "${MOCK_MORE_LINES:-}" ]] || cat "$MOCK_MORE_LINES" >&2
+  exit 1
+}
+[[ -n "${MOCK_GH_403:-}" ]] && request_failed Forbidden 403
+[[ -n "${MOCK_GH_404:-}" ]] && request_failed "Not Found" 404
 echo "gh-delenv" >> "$DLOG"
 exit 0
 SH
@@ -181,12 +193,13 @@ run CONFIRM=destroy MOCK_GH_404=1 >"$SANDBOX/o10" 2>&1 || fail "S10 should toler
 grep -q "not present or already deleted" "$SANDBOX/o10" || fail "S10 should report the env as already gone"
 ok "gh Environment 404 is tolerated"
 
-# 10b. Regression: as 10, but ~1 MB more follows both "absent" answers (the
-# PostHog probe's and gh's). The old `printf "$out" | grep -q` stopped reading at
+# 10b. Regression: as 10, but a warning precedes both "absent" answers (the PostHog
+# probe's and gh's) and ~1 MB more follows them. The old `printf "$out" | grep -q` stopped reading at
 # the match, printf died of SIGPIPE, and pipefail turned the hit into a miss: the
 # teardown aborted halfway, after terraform destroy, over something already gone.
 awk 'BEGIN { for (i = 0; i < 20000; i++) printf "unrelated-line-%d-that-matches-none-of-the-checks\n", i }' > "$SANDBOX/more-lines"
-run CONFIRM=destroy MOCK_GH_404=1 MOCK_MORE_LINES="$SANDBOX/more-lines" >"$SANDBOX/o10b" 2>&1 \
+run CONFIRM=destroy MOCK_GH_404=1 MOCK_WARNING="WARNING: optional configuration file not found" \
+    MOCK_MORE_LINES="$SANDBOX/more-lines" >"$SANDBOX/o10b" 2>&1 \
   || fail "S10b should read both long answers as absent: $(grep -v '^unrelated-line' "$SANDBOX/o10b")"
 grep -qF "no PostHog state under" "$SANDBOX/o10b" || fail "S10b should skip PostHog: $(grep -v '^unrelated-line' "$SANDBOX/o10b")"
 grep -qF "not present or already deleted" "$SANDBOX/o10b" || fail "S10b should report the env as already gone: $(grep -v '^unrelated-line' "$SANDBOX/o10b")"
@@ -279,5 +292,32 @@ assert_tier_refused "another project" CATVOX_PROJECT_ID=proj-protected
 assert_tier_refused "another state bucket" CATVOX_TF_STATE_BUCKET=catvox-tf-state-proj-protected
 assert_tier_refused "another environment's name" CATVOX_ENVIRONMENT=other
 ok "refuses a project, state bucket, or name that is not the one in the xcconfig"
+
+# 19. An answer that does not prove absence aborts, and leaves the state bucket
+# alone. The old match took "not found" anywhere in the output, so a permission
+# error next to an unrelated warning read as "already gone": the teardown went on
+# to delete the state bucket, the PostHog state in it included.
+tier_config false
+assert_not_absent() {  # $1 = what, $2 = the abort message; trailing KEY=val overrides
+  local what="$1" message="$2"; shift 2
+  if run "$@" CONFIRM=destroy >"$SANDBOX/o19" 2>&1; then
+    fail "S19 expected abort: $what"
+  fi
+  grep -qF "$message" "$SANDBOX/o19" || fail "S19 should abort with '$message' ($what): $(grep -v '^unrelated-line' "$SANDBOX/o19")"
+  grep -qE '^(rm|delbucket):gs://catvox-tf-state-proj' "$DLOG" && fail "S19 must not touch the state bucket ($what)"
+}
+warning="WARNING: optional configuration file not found"
+no_state="could not determine PostHog state"
+no_delete="could not delete the 'sbx' GitHub Environment"
+assert_not_absent "PostHog 403 after a warning" "$no_state" MOCK_POSTHOG_LS_FAIL=1 MOCK_WARNING="$warning"
+assert_not_absent "PostHog 403 after a warning, long" "$no_state" MOCK_POSTHOG_LS_FAIL=1 MOCK_WARNING="$warning" MOCK_MORE_LINES="$SANDBOX/more-lines"
+assert_not_absent "gh 403 after a warning" "$no_delete" MOCK_POSTHOG_STATE=1 MOCK_GH_403=1 MOCK_WARNING="$warning"
+assert_not_absent "gh 403 after a warning, long" "$no_delete" MOCK_POSTHOG_STATE=1 MOCK_GH_403=1 MOCK_WARNING="$warning" MOCK_MORE_LINES="$SANDBOX/more-lines"
+# The "absent" line together with another error from the same tool is not proof.
+echo "ERROR: (gcloud.storage.ls) HTTPError 503: Service Unavailable" > "$SANDBOX/gcloud-error"
+echo 'gh: This API operation needs the "repo" scope. To request it, run:  gh auth refresh -h github.com -s repo' > "$SANDBOX/gh-error"
+assert_not_absent "PostHog absent, then another error" "$no_state" MOCK_MORE_LINES="$SANDBOX/gcloud-error"
+assert_not_absent "gh 404, then another error" "$no_delete" MOCK_POSTHOG_STATE=1 MOCK_GH_404=1 MOCK_MORE_LINES="$SANDBOX/gh-error"
+ok "an answer that does not prove absence aborts before the state bucket is touched"
 
 echo "PASS ($pass cases)"

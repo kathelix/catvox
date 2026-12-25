@@ -136,6 +136,22 @@ purge_bucket() {  # $1 = bucket name
   esac
 }
 
+# Whether a failed command's output proves that the thing is already gone: one line
+# is exactly the tool's own "absent" error, and no other line is an error from that
+# tool. Matching loose words is not proof: a warning that says "not found" next to
+# a permission error would read as absent, and step 6 would delete the state.
+only_error_is() {  # $1 = output, $2 = the "absent" line, $3 = the tool's error prefix
+  local line found=1
+  while IFS= read -r line; do
+    if [[ "$line" == "$2" ]]; then
+      found=0
+    elif [[ "$line" == "$3"* ]]; then
+      return 1
+    fi
+  done <<< "$1"
+  return "$found"
+}
+
 # 1 — Empty the force_destroy=false raw-videos bucket (Terraform deletes the
 #     bucket itself in step 2, but only once it is empty).
 echo "1/6 Emptying raw-videos bucket ${RAW_VIDEOS_BUCKET} ..."
@@ -170,8 +186,6 @@ posthog_glob="gs://${STATE_BUCKET}/${POSTHOG_STATE_PREFIX}/**"
 # state": objects present -> destroy (fail-hard); an empty prefix (the listing
 # positively matched nothing) -> skip; any other probe failure (transient/auth/
 # permission) -> abort, rather than skip-then-delete the bucket and orphan state.
-# Match with a here-string, here and in step 5: with `printf … | grep -q`, printf
-# can die of SIGPIPE at the match, and pipefail then reads "absent" as an error.
 if posthog_ls="$(gcloud storage ls "$posthog_glob" 2>&1)"; then
   echo "  PostHog state present — destroying (a failure aborts before the state bucket is deleted)"
   make posthog-terraform-destroy CONFIRM=destroy \
@@ -180,7 +194,7 @@ if posthog_ls="$(gcloud storage ls "$posthog_glob" 2>&1)"; then
     CATVOX_PROJECT_ID="$PROJECT_ID" \
     CATVOX_TF_STATE_BUCKET="$STATE_BUCKET" \
     ALLOW_PROTECTED_DESTROY="$ALLOW_PROTECTED_DESTROY"
-elif grep -qiE 'matched no objects|not found|does not exist' <<< "$posthog_ls"; then
+elif only_error_is "$posthog_ls" "ERROR: (gcloud.storage.ls) One or more URLs matched no objects." "ERROR:"; then
   echo "  no PostHog state under ${posthog_glob}; skipping"
 else
   echo "  ERROR: could not determine PostHog state — the probe failed: ${posthog_ls}" >&2
@@ -205,12 +219,14 @@ fi
 #     deletion means a gh failure leaves the state bucket intact, so a re-run can
 #     still terraform-init and retry the GitHub cleanup.
 echo "5/6 Deleting GitHub Environment '${ENVIRONMENT}' ..."
-if gh_out="$(gh api --method DELETE "repos/${REPO}/environments/${ENVIRONMENT}" 2>&1)"; then
+# Only stderr is captured: gh prints the response body to stdout without a newline,
+# so with both streams together its error would not be on a line of its own.
+if gh_err="$(gh api --method DELETE "repos/${REPO}/environments/${ENVIRONMENT}" 2>&1 >/dev/null)"; then
   echo "  deleted"
-elif grep -qiE 'HTTP 404|Not Found' <<< "$gh_out"; then
+elif only_error_is "$gh_err" "gh: Not Found (HTTP 404)" "gh:"; then
   echo "  not present or already deleted; skipping"
 else
-  echo "  ERROR: could not delete the '${ENVIRONMENT}' GitHub Environment: ${gh_out}" >&2
+  echo "  ERROR: could not delete the '${ENVIRONMENT}' GitHub Environment: ${gh_err}" >&2
   exit 1
 fi
 
