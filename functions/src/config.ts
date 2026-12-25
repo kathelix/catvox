@@ -1,4 +1,8 @@
 const DEFAULT_FUNCTION_REGION = 'us-central1';
+// The `us` multi-region, not the function's own region: us-central1 does not
+// serve the Gemini model (404), and `global` can process a clip outside the
+// United States. See ADR-0032.
+const DEFAULT_VERTEX_LOCATION = 'us';
 const DEFAULT_BACKEND_SERVICE_ACCOUNT_NAME = 'catvox-backend-sa';
 
 type Environment = NodeJS.ProcessEnv;
@@ -24,7 +28,7 @@ export function functionRegion(env: Environment = process.env): string {
 }
 
 export function vertexLocation(env: Environment = process.env): string {
-  return firstValue(env.CATVOX_VERTEX_LOCATION) ?? functionRegion(env);
+  return firstValue(env.CATVOX_VERTEX_LOCATION) ?? DEFAULT_VERTEX_LOCATION;
 }
 
 export function backendServiceAccount(

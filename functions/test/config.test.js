@@ -71,9 +71,20 @@ test('backendServiceAccountOption allows default service account by explicit opt
   );
 });
 
-test('functionRegion and vertexLocation use generic overrides with defaults', () => {
+test('functionRegion uses the generic override with a default', () => {
   assert.equal(functionRegion({}), 'us-central1');
   assert.equal(functionRegion({ CATVOX_FUNCTION_REGION: 'europe-west2' }), 'europe-west2');
+});
+
+test('vertexLocation defaults to the us multi-region, whatever the function region', () => {
+  assert.equal(vertexLocation({}), 'us');
+  assert.equal(
+    vertexLocation({ CATVOX_FUNCTION_REGION: 'us-central1', FUNCTION_REGION: 'us-central1' }),
+    'us'
+  );
+});
+
+test('vertexLocation uses the generic override', () => {
   assert.equal(
     vertexLocation({
       CATVOX_FUNCTION_REGION: 'europe-west2',

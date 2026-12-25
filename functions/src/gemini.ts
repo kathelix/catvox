@@ -2,6 +2,7 @@ import {
   GoogleGenAI,
   HarmCategory,
   HarmBlockThreshold,
+  ThinkingLevel,
   Type,
   type GenerateContentConfig,
   type Part,
@@ -11,17 +12,20 @@ import { readFileSync } from 'fs';
 import { join } from 'path';
 import { vertexLocation } from './config';
 
-// Gemini 2.5 Flash is a thinking model: thinking tokens are consumed before
-// the visible output is written. maxOutputTokens controls only the non-thinking
-// output budget. When reasoning is more elaborate, a low ceiling causes the
-// JSON response to be hard-truncated mid-stream (observed at 1024 in prod).
-// 2048 gives comfortable headroom for the full 6-field JSON schema.
-const MAX_OUTPUT_TOKENS = 2048;
+// Chosen by an evaluation on real cat clips; see ADR-0032 for the results.
+// Google retires it on 2027-09-02 at the earliest, and calls to a retired model
+// fail with 404, so check the date before then:
+// https://docs.cloud.google.com/vertex-ai/generative-ai/docs/learn/model-versions
+const MODEL = 'gemini-3.8-flash';
 
-// Gemini 2.5 Flash is the current GA model on Vertex AI.
-// Gemini 3.x Flash is in preview only — upgrade when GA.
-// Verify at https://cloud.google.com/vertex-ai/generative-ai/docs/learn/models
-const MODEL = 'gemini-2.5-flash';
+// LOW matched MEDIUM on accuracy at half the latency and cost. This model
+// rejects MINIMAL with a 400.
+const THINKING_LEVEL = ThinkingLevel.LOW;
+
+// Thinking tokens count towards this limit, so too low a value cuts the JSON off
+// mid-response. LOW used at most 667 tokens in total across the evaluation, but
+// HIGH reached 2969: measure again before raising the thinking level.
+const MAX_OUTPUT_TOKENS = 2048;
 
 // Safety settings — BLOCK_ONLY_HIGH across all categories.
 // Critical for CatVox: standard violence thresholds would trigger on natural
@@ -85,8 +89,9 @@ export const ANALYSIS_RESPONSE_SCHEMA: Schema = {
 };
 
 export const ANALYSIS_GENERATION_CONFIG: GenerateContentConfig = {
-  temperature: 0.7,
+  // No temperature: Google recommends the default for Gemini 3 models.
   maxOutputTokens: MAX_OUTPUT_TOKENS,
+  thinkingConfig: { thinkingLevel: THINKING_LEVEL },
   responseMimeType: 'application/json',
   responseSchema: ANALYSIS_RESPONSE_SCHEMA,
 };
@@ -142,7 +147,7 @@ export async function callGemini(
   const parts = candidates?.[0]?.content?.parts ?? [];
   const finishReason = candidates?.[0]?.finishReason;
 
-  // Gemini 2.5 Flash is a thinking model: parts may include reasoning chunks
+  // Gemini Flash is a thinking model: parts may include reasoning chunks
   // flagged with `thought: true`. The Gen AI SDK text getter already excludes
   // thought parts and concatenates visible text from the first candidate.
   const text = response.text ?? '';
