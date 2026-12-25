@@ -371,15 +371,15 @@ ok "an answer that does not prove absence aborts before the state bucket is touc
 # 20. The sources bucket is named after the project number and the region (case 22).
 # Without the number, step 4 used to skip the bucket, and the run went on to delete
 # the state bucket and report success. It now stops before the first change.
-assert_stops_unchanged() {  # $1 = what, $2 = the script's message, $3 = the tool's own error, if any; trailing KEY=val overrides
+assert_stops_unchanged() {  # for cases 20 to 23; $1 = what, $2 = the script's message, $3 = the tool's own error, if any; trailing KEY=val overrides
   local what="$1" message="$2" error="$3" text; shift 3
   if run "$@" CONFIRM=destroy >"$SANDBOX/o20" 2>&1; then
-    fail "S20 expected abort: $what"
+    fail "S20-S23 expected abort: $what"
   fi
   for text in "$message" "$error"; do
-    grep -qF -- "$text" "$SANDBOX/o20" || fail "S20 should say '$text' ($what): $(cat "$SANDBOX/o20")"
+    grep -qF -- "$text" "$SANDBOX/o20" || fail "S20-S23 should say '$text' ($what): $(cat "$SANDBOX/o20")"
   done
-  [[ ! -s "$DLOG" ]] || fail "S20 must stop before any change ($what): $(cat "$DLOG")"
+  [[ ! -s "$DLOG" ]] || fail "S20-S23 must stop before any change ($what): $(cat "$DLOG")"
 }
 no_lookup="could not look up project proj"
 denied="[ci@example.com] does not have permission to access projects instance [proj] (or it may not exist): The caller does not have permission. This command is authenticated as ci@example.com which is the active account specified by the [core/account] property"

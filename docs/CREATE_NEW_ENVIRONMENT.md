@@ -797,6 +797,16 @@ can see, it deletes that repository's `<env>` GitHub Environment and its secrets
 there is one and you may administer it (#210). It leaves this environment's own behind,
 and still reports success.
 
+Then list the project's Cloud Functions sources buckets. Each name ends in its region:
+
+```bash
+gcloud storage buckets list 'gs://gcf-v2-sources-*' --project <project-id> --format='value(name)'
+```
+
+The teardown deletes only the one for the `CATVOX_FUNCTION_REGION` in the environment's
+xcconfig, and does not look for others. If the xcconfig names the wrong region, correct
+it first. Delete any other bucket on the list yourself after the teardown.
+
 Environment-agnostic and config-gated:
 
 | Tier | Command |
@@ -817,7 +827,8 @@ wrong. The Cloud Functions sources bucket is named after the first two:
 
 - `CATVOX_FUNCTION_REGION` is not the one in the environment's xcconfig, or the xcconfig
   does not assign a real value exactly once. A value set in your shell overrides the
-  file, and `docs/CUTOVER_AND_ROLLBACK.md` has you export one. If it is refused, run
+  file, and `docs/CUTOVER_AND_ROLLBACK.md` has you export one. If it is refused, use the
+  list of buckets to settle which region is right. Then correct the xcconfig, or run
   `unset CATVOX_FUNCTION_REGION`.
 - `gcloud` cannot give the project number.
 - `gh` cannot list the environments of the repository (`GITHUB_REPO`, by default
