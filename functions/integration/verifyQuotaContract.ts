@@ -2,6 +2,7 @@ import { FieldValue, Firestore, Timestamp } from '@google-cloud/firestore';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readAnalysisFixture, verifyRealAnalysisPath } from './analysisPath';
+import { runWithCleanup } from './cleanup';
 import {
   argValue,
   assertMutationGateAllowed,
@@ -656,8 +657,6 @@ async function main(): Promise<void> {
   const quotaWindow = currentUTCQuotaWindow();
   const firestore = new Firestore({ projectId });
   const doc = firestore.collection('usage').doc(testUserId);
-  const reservationRaceDoc = firestore.collection('usage').doc(reservationRaceUserId);
-  const analysisPathDoc = firestore.collection('usage').doc(analysisPathUserId);
 
   console.log('Environment:', environmentName);
   console.log('Project:', projectId);
@@ -668,7 +667,7 @@ async function main(): Promise<void> {
   console.log('Temporary analysis path userId:', analysisPathUserId);
   console.log('App Check debug token:', describeDebugToken());
 
-  try {
+  await runWithCleanup(async () => {
     const appCheckToken = await exchangeDebugTokenForAppCheckToken();
     console.log('App Check debug token exchanged');
 
@@ -712,21 +711,13 @@ async function main(): Promise<void> {
       `(attempt ${analysis.attempts}): ${analysis.personaType}, ` +
       `${analysis.primaryEmotion}, confidence ${analysis.confidenceScore}`
     );
-  } finally {
-    await Promise.all([
-      doc.delete().catch((err: unknown) => {
-        console.error('Failed to delete temporary quota doc:', err);
-      }),
-      reservationRaceDoc.delete().catch((err: unknown) => {
-        console.error('Failed to delete temporary reservation race doc:', err);
-      }),
-      analysisPathDoc.delete().catch((err: unknown) => {
-        console.error('Failed to delete temporary analysis path doc:', err);
-      }),
-    ]);
-    console.log('Temporary Firestore docs deleted');
-    await firestore.terminate();
-  }
+  }, {
+    docs: [testUserId, reservationRaceUserId, analysisPathUserId].map((userId) => ({
+      label: `usage/${userId}`,
+      delete: () => firestore.collection('usage').doc(userId).delete(),
+    })),
+    terminate: () => firestore.terminate(),
+  });
 }
 
 main().catch((err: unknown) => {
