@@ -543,7 +543,8 @@ case_every_state_command_follows_its_check() {
   fi
   # The search itself. Nobody guarded any of these recipes (\n and \t are escapes).
   while IFS= read -r recipe; do
-    if ! printf 'new-target:\n%b\n' "$recipe" | state_commands | grep -q '^UNCHECKED'; then
+    commands="$(printf 'new-target:\n%b\n' "$recipe" | state_commands)"
+    if ! grep -q '^UNCHECKED' <<<"$commands"; then
       note "not noticed: ${recipe}"
       return 1
     fi
@@ -566,7 +567,8 @@ case_every_state_command_follows_its_check() {
 EOS
   # Controls: both forms pass behind their own check, and so does what needs none.
   while IFS= read -r recipe; do
-    if printf 'new-target:\n%b\n' "$recipe" | state_commands | grep -q '^UNCHECKED'; then
+    commands="$(printf 'new-target:\n%b\n' "$recipe" | state_commands)"
+    if grep -q '^UNCHECKED' <<<"$commands"; then
       note "wrongly refused: ${recipe}"
       return 1
     fi

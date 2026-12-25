@@ -68,7 +68,9 @@ case "$root:$name" in
   core:ci_service_account_email)    printf 'catvox-ci-sa@proj.iam.gserviceaccount.com  ' ;;
   core:github_actions_wif_provider) printf 'projects/123/locations/global/workloadIdentityPools/github-actions-pool/providers/github-actions-provider\n' ;;
   core:firebase_ios_app_id)         printf '1:123:ios:abc964748' ;;
-  posthog:environment_name)         printf '%s\n' "${MOCK_POSTHOG_ENV:-sbx}" ;;
+  posthog:environment_name)
+    [[ -n "${MOCK_NO_STATE_OUTPUT:-}" ]] && exit 1
+    printf '%s\n' "${MOCK_POSTHOG_ENV:-sbx}" ;;
   posthog:project_id)               printf '402530\n' ;;
   posthog:project_api_token)        printf 'phc_testtoken123\n' ;;
   *) exit 1 ;;
@@ -187,6 +189,15 @@ assert_refused_unread() {  # case-id message-fragment
   assert_refused_untouched "$1" "$2"
   [[ ! -s "$CALLS" ]] || fail "$1: ran before refusing: $(cat "$CALLS")"
 }
+# The bucket and prefix are right, so an apply would act on whatever the misplaced
+# state tracks, and overwrite the name that gave it away. Never advise one.
+assert_advises_state_check() {  # case-id root
+  local part
+  for part in "do not apply" "terraform -chdir=terraform/$2 state list" "restore or reconcile the right state"; do
+    grep -qF -- "$part" "$SANDBOX/err" || fail "$1: expected '$part' in: $(cat "$SANDBOX/err")"
+  done
+  if grep -q "Apply terraform/" "$SANDBOX/err"; then fail "$1 advises an apply: $(cat "$SANDBOX/err")"; fi
+}
 
 # 1. Identity phase writes all four values, clean (no trailing %/space), slashes/colons intact.
 fixture id
@@ -284,14 +295,18 @@ run posthog >/dev/null 2>&1 || fail "S11 posthog run errored"
 ok "posthog phase writes project id and public project token"
 
 # 12. This environment's bucket holds a state that names another one's (copied or
-# migrated there) -> refuse.
+# migrated there) -> refuse, until the right state is back.
 fixture foreigncore
 if run identity MOCK_STATE_BUCKET=catvox-tf-state-other >/dev/null 2>"$SANDBOX/err"; then
   fail "S12 expected refusal when terraform/core belongs to another environment"
 fi
 assert_refused_untouched S12 "the terraform/core state names state bucket 'catvox-tf-state-other', but sbx uses 'catvox-tf-state-proj'"
+assert_advises_state_check S12 core
+run identity >/dev/null 2>"$SANDBOX/err" || fail "S12 still refused with the right state: $(cat "$SANDBOX/err")"
+[[ "$(val CATVOX_FIREBASE_APP_ID)" == "1:123:ios:abc964748" ]] || fail "S12 app id: [$(val CATVOX_FIREBASE_APP_ID)]"
 # With the other bucket exported (as during a project move, before the xcconfig
 # is updated), the refusal names both.
+fixture foreignexport
 initialize core catvox-tf-state-other
 if run identity MOCK_STATE_BUCKET=catvox-tf-state-other CATVOX_TF_STATE_BUCKET=catvox-tf-state-other >/dev/null 2>"$SANDBOX/err"; then
   fail "S12 expected refusal with a conflicting CATVOX_TF_STATE_BUCKET export"
@@ -309,21 +324,31 @@ fi
 assert_refused_unread S13 "CATVOX_TF_STATE_BUCKET is not set in ${CFG}"
 ok "identity refuses when the xcconfig names no state bucket"
 
-# 14. terraform_state_bucket_name cannot be read (backend not initialised, or
-# state without the output) -> refuse.
-fixture nostateoutput
-if run identity MOCK_NO_STATE_OUTPUT=1 >/dev/null 2>"$SANDBOX/err"; then
-  fail "S14 expected refusal when terraform_state_bucket_name is unreadable"
-fi
-assert_refused_untouched S14 "Could not confirm terraform/core is initialised for sbx."
-ok "identity refuses when the state-bucket output cannot be read"
+# 14. The output that names the environment cannot be read (nothing applied yet, or
+# a state without the output, which can be anyone's) -> refuse, and advise an apply
+# only for a root that was never applied.
+for phase in identity posthog; do
+  fixture "nostateoutput-$phase"
+  if [[ "$phase" == identity ]]; then root=core; else root=posthog; fi
+  if run "$phase" MOCK_NO_STATE_OUTPUT=1 >/dev/null 2>"$SANDBOX/err"; then
+    fail "S14 $phase expected refusal when the state does not name its environment"
+  fi
+  assert_refused_untouched "S14 $phase" "Could not confirm terraform/${root} is initialised for sbx."
+  assert_refused_untouched "S14 $phase" "If terraform/${root} was never applied for sbx"
+  assert_refused_untouched "S14 $phase" "check that they are sbx's before any apply"
+done
+ok "identity and posthog refuse when the state's own name cannot be read"
 
-# 15. This environment's PostHog state names another one -> refuse.
+# 15. This environment's PostHog state names another one -> refuse, until the right
+# state is back.
 fixture foreignposthog
 if run posthog MOCK_POSTHOG_ENV=other >/dev/null 2>"$SANDBOX/err"; then
   fail "S15 expected refusal when terraform/posthog belongs to another environment"
 fi
 assert_refused_untouched S15 "the terraform/posthog state names the 'other' environment, not sbx."
+assert_advises_state_check S15 posthog
+run posthog >/dev/null 2>"$SANDBOX/err" || fail "S15 still refused with the right state: $(cat "$SANDBOX/err")"
+[[ "$(val CATVOX_POSTHOG_PROJECT_ID)" == "402530" ]] || fail "S15 project id: [$(val CATVOX_POSTHOG_PROJECT_ID)]"
 ok "posthog refuses a terraform/posthog state that names another environment"
 
 # 16. PHASE=all checks every backend before writing anything: a PostHog backend
@@ -442,12 +467,20 @@ for phase in hosts all; do
   if run "$phase" CATVOX_FUNCTION_REGION=europe-west1 >/dev/null 2>"$SANDBOX/err"; then fail "S23 $phase expected refusal of another region"; fi
   assert_refused_untouched "S23 $phase" "CATVOX_FUNCTION_REGION is 'europe-west1' for this run, but 'us-central1' in ${CFG}"
   if grep -q '^gcloud' "$CALLS"; then fail "S23 $phase looked the hosts up in another region"; fi
+  # Assigned twice, Make reads the first region and the smoke validator the last.
+  echo "CATVOX_FUNCTION_REGION = us-west1" >> "$CFG"; cp "$CFG" "$CFG.before"
+  for region in us-central1 us-west1; do
+    if run "$phase" "CATVOX_FUNCTION_REGION=$region" >/dev/null 2>"$SANDBOX/err"; then fail "S23 $phase expected refusal of two regions, with $region"; fi
+    assert_refused_untouched "S23 $phase" "CATVOX_FUNCTION_REGION must be assigned exactly once in ${CFG}, found: [us-central1] [us-west1]"
+    if grep -q '^gcloud' "$CALLS"; then fail "S23 $phase looked the hosts up in $region, one of two"; fi
+  done
 done
+fixture ownplace
 run_make hosts >/dev/null 2>"$SANDBOX/err" || fail "S23 own project refused through make: $(cat "$SANDBOX/err")"
 [[ "$(val CATVOX_ANALYSE_VIDEO_HOST)" == "analysevideo-abc-uc.a.run.app" ]] || fail "S23 analyse host: [$(val CATVOX_ANALYSE_VIDEO_HOST)]"
 sed -i.bak '/^CATVOX_FUNCTION_REGION/d' "$CFG"; cp "$CFG" "$CFG.before"
 if run hosts CATVOX_FUNCTION_REGION= >/dev/null 2>"$SANDBOX/err"; then fail "S23 expected refusal without a region"; fi
-assert_refused_unread S23 "does not set CATVOX_FUNCTION_REGION"
+assert_refused_unread S23 "CATVOX_FUNCTION_REGION is not set in ${CFG}"
 ok "hosts come only from the project and region the xcconfig names"
 
 # 24. The committed plist is still the old project's, or not a plist at all. Its API

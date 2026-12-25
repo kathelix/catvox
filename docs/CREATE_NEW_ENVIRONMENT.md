@@ -387,6 +387,12 @@ first. The plain plan, apply, and destroy targets run their own `init`. The same
 one environment after its project ID and state bucket change in the xcconfig: until the
 next `init`, both roots still point at the old bucket.
 
+If `environment-write-config` reports that the state itself names another environment,
+stop, and do not apply. The bucket and prefix are right by then, so an apply would act on
+the resources in a misplaced or outdated state. List them with
+`terraform -chdir=terraform/<root> state list`, find out whose they are, and restore or
+reconcile the right state before you retry. The state bucket keeps earlier versions.
+
 Work on two environments at the same time only from separate checkouts. In one checkout,
 an `init` for the second changes the backend under the first. `terraform-apply` and
 `posthog-terraform-apply` check for that again after their plan and stop, but no check

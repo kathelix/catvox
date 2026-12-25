@@ -365,9 +365,9 @@ Terraform itself uses the backend its root was last initialized with, whatever v
 * Every `make` target that plans, applies, imports into, destroys, or reads an output of a root checks it right before each of those commands, and so again between the plan and the apply of `terraform-apply` and `posthog-terraform-apply`.
 * `make smoke` checks it between its own `init` and its refresh-only plan.
 * `scripts/import-preexisting-resources.sh` checks it before it lists the state.
-* `scripts/write-environment-config.sh` checks it before it reads a root's values, and again before it writes them. The state must also name the environment itself.
+* `scripts/write-environment-config.sh` checks it before it reads a root's values, and again before it writes them. The state must also name the environment itself. If it does not, the bucket and prefix are right but the state is misplaced or outdated, so the script never advises an apply: that would act on the resources the state tracks.
 
-`make environment-write-config` writes only values that are proven to be this environment's, also when an environment keeps its name and moves to a new project. In every phase, the environment name and project ID must be the ones in the xcconfig it writes to. The Cloud Run hosts must come from the xcconfig's region, and the Firebase API key from a plist for the Firebase app in the state.
+`make environment-write-config` writes only values that are proven to be this environment's, also when an environment keeps its name and moves to a new project. In every phase, the environment name and project ID must be the ones in the xcconfig it writes to. The Cloud Run hosts must come from the xcconfig's region, which it must assign exactly once, and the Firebase API key from a plist for the Firebase app in the state.
 
 The check does not isolate runs from each other: an `init` for another environment in the instant between a check and Terraform's own read goes unnoticed. Run two environments at the same time only from separate checkouts.
 

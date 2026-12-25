@@ -61,6 +61,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 cd "${REPO_ROOT}"
+# shellcheck source=scripts/lib/xcconfig-validate.sh
+. scripts/lib/xcconfig-validate.sh
 
 ENVIRONMENT="${CATVOX_ENVIRONMENT:?CATVOX_ENVIRONMENT is required}"
 ENV_CONFIG="${CATVOX_ENV_CONFIG:-config/environments/${ENVIRONMENT}.xcconfig}"
@@ -132,13 +134,26 @@ set_xcconfig_value() {
   if [[ "$existed" == "1" ]]; then echo "  updated:   ${key}"; else echo "  added:     ${key} (was absent)"; fi
 }
 
+# What to do when a root's state lacks a name or value ($1 = root), or names another
+# environment. Its bucket and prefix are this environment's own by then, so an apply
+# would act on whatever a misplaced state tracks, and overwrite the name that gave it
+# away. Advise one only for a root that was never applied.
+advise_unnamed_state() {
+  echo "If terraform/$1 was never applied for ${ENVIRONMENT}, initialize and apply it first." >&2
+  echo "If its state already tracks resources ('terraform -chdir=terraform/$1 state list'), check that they are ${ENVIRONMENT}'s before any apply." >&2
+}
+advise_foreign_state() {
+  echo "Stop, and do not apply: the state bucket and prefix are ${ENVIRONMENT}'s, so an apply would act on the resources in this misplaced or outdated state." >&2
+  echo "Find out whose they are ('terraform -chdir=terraform/$1 state list'), restore or reconcile the right state, then re-run." >&2
+}
+
 # Strict read of a Terraform output. `$(...)` already strips the trailing newline,
 # so the value lands clean with no `%` end-of-line marker.
 tf_output() {
   local name="$1" val
   if ! val="$(terraform -chdir="${REPO_ROOT}/terraform/core" output -raw "$name" 2>/dev/null)"; then
     echo "ERROR: could not read Terraform output '${name}'." >&2
-    echo "Run 'make terraform-init' (and apply) for ${ENVIRONMENT} first." >&2
+    advise_unnamed_state core
     return 1
   fi
   clean_token "$val"
@@ -148,7 +163,7 @@ posthog_tf_output() {
   local name="$1" val
   if ! val="$(terraform -chdir="${REPO_ROOT}/terraform/posthog" output -raw "$name" 2>/dev/null)"; then
     echo "ERROR: could not read PostHog Terraform output '${name}'." >&2
-    echo "Run 'make posthog-terraform-init' and apply PostHog Terraform for ${ENVIRONMENT} first." >&2
+    advise_unnamed_state posthog
     return 1
   fi
   clean_token "$val"
@@ -180,7 +195,7 @@ assert_core_backend() {
   fi
   if [[ "$actual" != "$expected" ]]; then
     echo "ERROR: the terraform/core state names state bucket '${actual}', but ${ENVIRONMENT} uses '${expected}' (${ENV_CONFIG})." >&2
-    echo "Its outputs belong to another environment. Apply terraform/core for ${ENVIRONMENT}, then re-run." >&2
+    advise_foreign_state core
     exit 1
   fi
 }
@@ -196,7 +211,7 @@ assert_posthog_backend() {
   fi
   if [[ "$actual" != "$ENVIRONMENT" ]]; then
     echo "ERROR: the terraform/posthog state names the '${actual}' environment, not ${ENVIRONMENT}." >&2
-    echo "Its outputs belong to another environment. Apply terraform/posthog for ${ENVIRONMENT}, then re-run." >&2
+    advise_foreign_state posthog
     exit 1
   fi
 }
@@ -313,21 +328,6 @@ lookup_host() {
   esac
 }
 
-# Fail unless the hosts are looked up in the region the xcconfig names. The same
-# project can still have functions in a region it moved away from.
-assert_config_region() {
-  local expected
-  expected="$(scripts/lib/read-xcconfig-value.sh "$ENV_CONFIG" CATVOX_FUNCTION_REGION)"
-  if [[ -z "$expected" ]]; then
-    echo "ERROR: ${ENV_CONFIG} does not set CATVOX_FUNCTION_REGION, which the hosts phase needs." >&2
-    exit 1
-  fi
-  if [[ "$REGION" != "$expected" ]]; then
-    echo "ERROR: CATVOX_FUNCTION_REGION is '${REGION}' for this run, but '${expected}' in ${ENV_CONFIG}. Check any value exported in the shell or given to make." >&2
-    exit 1
-  fi
-}
-
 write_hosts() {
   require_tool gcloud
 
@@ -357,7 +357,8 @@ if [[ "$PHASE" == "identity" || "$PHASE" == "all" ]]; then
   assert_core_backend
 fi
 if [[ "$PHASE" == "hosts" || "$PHASE" == "all" ]]; then
-  assert_config_region
+  # The project can still have functions in a region it moved away from.
+  xcconfig_require_value "$ENV_CONFIG" CATVOX_FUNCTION_REGION "$REGION"
 fi
 if [[ "$PHASE" == "posthog" || "$PHASE" == "all" ]]; then
   require_tool terraform
