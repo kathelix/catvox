@@ -123,13 +123,23 @@ async function runTerraformRefreshOnlyPlan() {
   }
 
   const terraformEnv = terraformEnvironment();
+  const stateBucket = requiredValue('CATVOX_TF_STATE_BUCKET');
+  const statePrefix = process.env.CATVOX_TF_STATE_PREFIX || 'catvox/state';
   runChecked('terraform', [
     '-chdir=terraform/core',
     'init',
     '-reconfigure',
-    `-backend-config=bucket=${requiredValue('CATVOX_TF_STATE_BUCKET')}`,
-    `-backend-config=prefix=${process.env.CATVOX_TF_STATE_PREFIX || 'catvox/state'}`,
+    `-backend-config=bucket=${stateBucket}`,
+    `-backend-config=prefix=${statePrefix}`,
   ], terraformEnv);
+  // An init can keep the old backend (-backend=false in TF_CLI_ARGS_init). The plan
+  // would then refresh another environment's state and report it as this one's.
+  runChecked('node', [
+    resolve(repoRoot, 'scripts/lib/require-terraform-backend.mjs'),
+    stateBucket,
+    statePrefix,
+    `make terraform-init CATVOX_ENVIRONMENT=${environmentName}`,
+  ], terraformEnv, resolve(repoRoot, 'terraform/core'));
   runChecked('terraform', [
     '-chdir=terraform/core',
     'plan',
@@ -221,9 +231,9 @@ function terraformEnvironment() {
   };
 }
 
-function runChecked(command, args, env = process.env) {
+function runChecked(command, args, env = process.env, cwd = repoRoot) {
   const result = spawnSync(command, args, {
-    cwd: repoRoot,
+    cwd,
     env,
     encoding: 'utf8',
     stdio: 'inherit',

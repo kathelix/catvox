@@ -174,6 +174,9 @@ The underlying npm command is:
 npm --prefix functions run test:integration
 ```
 
+Either way, the run is refused unless `CATVOX_PROJECT_ID` is the project in the
+xcconfig of the environment named by `CATVOX_ENVIRONMENT`.
+
 If Cloud Logging is slow or unavailable and you only need the HTTP response
 contract:
 

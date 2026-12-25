@@ -32,12 +32,17 @@
 # re-running converges the managed keys and leaves every other line untouched, so
 # an unchanged re-run produces no diff.
 #
-# Backend check: a Terraform working directory keeps whatever backend the last
-# `make terraform-init` selected, which may be another environment's. Before any
-# value is written, every root this run reads must prove it belongs to this
-# environment: terraform/core's terraform_state_bucket_name output must equal
-# CATVOX_TF_STATE_BUCKET in the environment's xcconfig, and terraform/posthog's
-# environment_name output must equal CATVOX_ENVIRONMENT.
+# Every value written must be this environment's own, also when an environment keeps
+# its name and moves to a new project. What proves it:
+#   the file       CATVOX_ENVIRONMENT and CATVOX_PROJECT_ID of this run must be the
+#                  ones in the xcconfig, in every phase (the tier check).
+#   state outputs  the root must be initialized for this environment's state bucket
+#                  and the root's own prefix (the check the make targets run), and
+#                  the state itself must name this environment. Checked before the run
+#                  writes anything, and again after a phase has read its values,
+#                  because every read uses the backend selected at that moment.
+#   the API key    the plist it comes from must be for the Firebase app in the state.
+#   the hosts      they are looked up in that project, in the xcconfig's region.
 #
 # Identity reads are strict (a missing Terraform output or plist fails the run —
 # the precondition is that apply + plist export already happened). Host reads are
@@ -49,17 +54,20 @@
 #
 # Expects the same environment the Makefile terraform targets read, and that
 # `make terraform-init` (and apply) has already run for this environment.
+# CATVOX_PROJECT_ID is required, so that a direct run is checked like one from make.
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 cd "${REPO_ROOT}"
+# shellcheck source=scripts/lib/xcconfig-validate.sh
+. scripts/lib/xcconfig-validate.sh
 
 ENVIRONMENT="${CATVOX_ENVIRONMENT:?CATVOX_ENVIRONMENT is required}"
 ENV_CONFIG="${CATVOX_ENV_CONFIG:-config/environments/${ENVIRONMENT}.xcconfig}"
 PHASE="${WRITE_CONFIG_PHASE:-identity}"
-PROJECT_ID="${CATVOX_PROJECT_ID:-}"
+PROJECT_ID="${CATVOX_PROJECT_ID:?CATVOX_PROJECT_ID is required}"
 REGION="${CATVOX_FUNCTION_REGION:-}"
 PLIST="${CATVOX_FIREBASE_PLIST_OUTPUT:-CatVox/Resources/Firebase/GoogleService-Info-${ENVIRONMENT}.plist}"
 ALLOW_MISSING_HOSTS="${ALLOW_MISSING_HOSTS:-0}"
@@ -84,6 +92,10 @@ if [[ ! -f "$ENV_CONFIG" ]]; then
   echo "Create the xcconfig skeleton first (see docs/CREATE_NEW_ENVIRONMENT.md)." >&2
   exit 1
 fi
+
+# Whatever the phase, the file must be the one of the environment and project that
+# the values are read from. Prints the reason itself.
+scripts/lib/read-environment-tier.sh "$ENV_CONFIG" "$ENVIRONMENT" "$PROJECT_ID" >/dev/null
 
 require_tool() {
   command -v "$1" >/dev/null 2>&1 || { echo "Missing required tool: $1" >&2; exit 1; }
@@ -122,13 +134,26 @@ set_xcconfig_value() {
   if [[ "$existed" == "1" ]]; then echo "  updated:   ${key}"; else echo "  added:     ${key} (was absent)"; fi
 }
 
+# What to do when a root's state lacks a name or value ($1 = root), or names another
+# environment. Its bucket and prefix are this environment's own by then, so an apply
+# would act on whatever a misplaced state tracks, and overwrite the name that gave it
+# away. Advise one only for a root that was never applied.
+advise_unnamed_state() {
+  echo "If terraform/$1 was never applied for ${ENVIRONMENT}, initialize and apply it first." >&2
+  echo "If its state already tracks resources ('terraform -chdir=terraform/$1 state list'), check that they are ${ENVIRONMENT}'s before any apply." >&2
+}
+advise_foreign_state() {
+  echo "Stop, and do not apply: the state bucket and prefix are ${ENVIRONMENT}'s, so an apply would act on the resources in this misplaced or outdated state." >&2
+  echo "Find out whose they are ('terraform -chdir=terraform/$1 state list'), restore or reconcile the right state, then re-run." >&2
+}
+
 # Strict read of a Terraform output. `$(...)` already strips the trailing newline,
 # so the value lands clean with no `%` end-of-line marker.
 tf_output() {
   local name="$1" val
   if ! val="$(terraform -chdir="${REPO_ROOT}/terraform/core" output -raw "$name" 2>/dev/null)"; then
     echo "ERROR: could not read Terraform output '${name}'." >&2
-    echo "Run 'make terraform-init' (and apply) for ${ENVIRONMENT} first." >&2
+    advise_unnamed_state core
     return 1
   fi
   clean_token "$val"
@@ -138,48 +163,55 @@ posthog_tf_output() {
   local name="$1" val
   if ! val="$(terraform -chdir="${REPO_ROOT}/terraform/posthog" output -raw "$name" 2>/dev/null)"; then
     echo "ERROR: could not read PostHog Terraform output '${name}'." >&2
-    echo "Run 'make posthog-terraform-init' and apply PostHog Terraform for ${ENVIRONMENT} first." >&2
+    advise_unnamed_state posthog
     return 1
   fi
   clean_token "$val"
 }
 
-# Fail unless terraform/core is initialised against this environment's state
-# bucket (the one its committed xcconfig names), so no other environment's
-# outputs are ever read as this one's.
-assert_core_backend() {
-  local expected actual
-  expected="$("${REPO_ROOT}/scripts/lib/read-xcconfig-value.sh" "$ENV_CONFIG" CATVOX_TF_STATE_BUCKET)"
-  if [[ -z "$expected" ]]; then
-    echo "ERROR: ${ENV_CONFIG} does not set CATVOX_TF_STATE_BUCKET, so the Terraform backend cannot be checked." >&2
+# Fail unless the root is initialized for this environment's state bucket and the
+# root's own prefix. $1 = the make target that checks it, and explains a refusal.
+# An environment that keeps its name can change its bucket, so only this tells its
+# old state from its new one.
+require_recorded_backend() {
+  if ! make --no-print-directory "$1" \
+    CATVOX_ENVIRONMENT="$ENVIRONMENT" \
+    CATVOX_ENV_CONFIG="$ENV_CONFIG" \
+    CATVOX_PROJECT_ID="$PROJECT_ID" >&2; then
+    echo "None of that Terraform root's values were written to ${ENV_CONFIG}." >&2
     exit 1
   fi
+}
+
+# Fail unless terraform/core reads this environment's state, and that state names
+# this environment's bucket.
+assert_core_backend() {
+  local expected actual
+  require_recorded_backend terraform-check-backend
+  expected="$(scripts/lib/read-xcconfig-value.sh "$ENV_CONFIG" CATVOX_TF_STATE_BUCKET)"
   if ! actual="$(tf_output terraform_state_bucket_name)"; then
     echo "Could not confirm terraform/core is initialised for ${ENVIRONMENT}." >&2
     exit 1
   fi
   if [[ "$actual" != "$expected" ]]; then
-    echo "ERROR: terraform/core is initialised against state bucket '${actual}', but ${ENVIRONMENT} uses '${expected}' (${ENV_CONFIG})." >&2
-    echo "Its outputs belong to another environment. Run 'make terraform-init CATVOX_ENVIRONMENT=${ENVIRONMENT}', then re-run." >&2
-    if [[ -n "${CATVOX_TF_STATE_BUCKET:-}" && "${CATVOX_TF_STATE_BUCKET}" != "$expected" ]]; then
-      echo "CATVOX_TF_STATE_BUCKET=${CATVOX_TF_STATE_BUCKET} is set in your environment and overrides the xcconfig in make." >&2
-      echo "If that is ${ENVIRONMENT}'s bucket, update CATVOX_TF_STATE_BUCKET in ${ENV_CONFIG} first; otherwise unset it." >&2
-    fi
+    echo "ERROR: the terraform/core state names state bucket '${actual}', but ${ENVIRONMENT} uses '${expected}' (${ENV_CONFIG})." >&2
+    advise_foreign_state core
     exit 1
   fi
 }
 
-# Fail unless terraform/posthog is initialised against this environment's
-# PostHog state (its environment_name output names the environment).
+# Fail unless terraform/posthog reads this environment's state, and that state
+# names this environment.
 assert_posthog_backend() {
   local actual
+  require_recorded_backend posthog-terraform-check-backend
   if ! actual="$(posthog_tf_output environment_name)"; then
     echo "Could not confirm terraform/posthog is initialised for ${ENVIRONMENT}." >&2
     exit 1
   fi
   if [[ "$actual" != "$ENVIRONMENT" ]]; then
-    echo "ERROR: terraform/posthog is initialised against the '${actual}' environment's state, not ${ENVIRONMENT}'s." >&2
-    echo "Run 'make posthog-terraform-init CATVOX_ENVIRONMENT=${ENVIRONMENT}', then re-run." >&2
+    echo "ERROR: the terraform/posthog state names the '${actual}' environment, not ${ENVIRONMENT}." >&2
+    advise_foreign_state posthog
     exit 1
   fi
 }
@@ -193,7 +225,7 @@ write_identity() {
     exit 1
   fi
 
-  local ci_sa wif_provider app_id api_key
+  local ci_sa wif_provider app_id api_key plist_app_id
   ci_sa="$(tf_output ci_service_account_email)"
   wif_provider="$(tf_output github_actions_wif_provider)"
   app_id="$(tf_output firebase_ios_app_id)"
@@ -202,6 +234,15 @@ write_identity() {
     exit 1
   fi
   api_key="$(clean_token "$api_key")"
+  assert_core_backend
+  # The committed plist can still be the one of the project this environment moved
+  # away from.
+  plist_app_id="$(clean_token "$(plutil -extract GOOGLE_APP_ID raw "$PLIST" 2>/dev/null || true)")"
+  if [[ "$plist_app_id" != "$app_id" ]]; then
+    echo "ERROR: ${PLIST} is for Firebase app '${plist_app_id}', but ${ENVIRONMENT}'s is '${app_id}', so its API_KEY is another app's." >&2
+    echo "Run 'make terraform-output-firebase-plist CATVOX_ENVIRONMENT=${ENVIRONMENT}', then re-run." >&2
+    exit 1
+  fi
 
   echo "Writing identity values into ${ENV_CONFIG}:"
   set_xcconfig_value CATVOX_GCP_CI_SERVICE_ACCOUNT "$ci_sa"
@@ -216,6 +257,7 @@ write_posthog() {
   local project_id project_token
   project_id="$(posthog_tf_output project_id)"
   project_token="$(posthog_tf_output project_api_token)"
+  assert_posthog_backend
 
   echo "Writing PostHog values into ${ENV_CONFIG}:"
   set_xcconfig_value CATVOX_POSTHOG_PROJECT_ID "$project_id"
@@ -288,8 +330,6 @@ lookup_host() {
 
 write_hosts() {
   require_tool gcloud
-  [[ -n "$PROJECT_ID" ]] || { echo "ERROR: CATVOX_PROJECT_ID is required for the hosts phase." >&2; exit 1; }
-  [[ -n "$REGION" ]] || { echo "ERROR: CATVOX_FUNCTION_REGION is required for the hosts phase." >&2; exit 1; }
 
   # Resolve both hosts before writing either, so a failed lookup leaves the
   # file untouched.
@@ -310,11 +350,15 @@ write_hosts() {
   fi
 }
 
-# Every Terraform root this run reads must belong to this environment, checked
-# before any phase writes a value.
+# Everything this run reads from must belong to this environment, checked before
+# any phase writes a value.
 if [[ "$PHASE" == "identity" || "$PHASE" == "all" ]]; then
   require_tool terraform
   assert_core_backend
+fi
+if [[ "$PHASE" == "hosts" || "$PHASE" == "all" ]]; then
+  # The project can still have functions in a region it moved away from.
+  xcconfig_require_value "$ENV_CONFIG" CATVOX_FUNCTION_REGION "$REGION"
 fi
 if [[ "$PHASE" == "posthog" || "$PHASE" == "all" ]]; then
   require_tool terraform

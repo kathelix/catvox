@@ -12,8 +12,9 @@
 #
 # Idempotent and safe to re-run: a resource already in Terraform state is
 # skipped, and a resource absent from the project is left for apply to create.
-# If the state cannot be listed, the run stops before any import: a failed
-# listing never reads as "not in state".
+# If the state cannot be listed, or terraform/core is initialized for another
+# environment, the run stops before any import: a failed or foreign listing never
+# reads as "not in state".
 # Importing changes no infrastructure — it only records existing resources in
 # state — but it does mutate remote state, so it runs as part of provisioning
 # rather than a pure read-only preview.
@@ -41,6 +42,15 @@ TFVARS_FILE="${CATVOX_TF_VARS_FILE:-terraform/core/env/${ENVIRONMENT}.tfvars}"
 # only their own addresses, so one listing serves both checks.
 STATE_ADDRESSES=""
 load_state_addresses() {
+  # Another environment's state would answer "already in state" or "absent" for the
+  # wrong project. The target explains a refusal itself.
+  if ! make terraform-check-backend \
+    CATVOX_ENVIRONMENT="${ENVIRONMENT}" \
+    CATVOX_PROJECT_ID="${PROJECT_ID}" \
+    CATVOX_TF_VARS_FILE="${TFVARS_FILE}"; then
+    echo "Stopping before any import." >&2
+    exit 1
+  fi
   if ! STATE_ADDRESSES="$(terraform -chdir=terraform/core state list)"; then
     echo "Could not list the Terraform state (terraform state list failed; its error is above)." >&2
     echo "Stopping before any import. Check that make terraform-init ran for ${ENVIRONMENT} and that your credentials can read its state bucket, then re-run." >&2

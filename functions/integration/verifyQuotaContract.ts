@@ -6,6 +6,7 @@ import { runWithCleanup } from './cleanup';
 import {
   argValue,
   assertMutationGateAllowed,
+  assertProjectBelongsToEnvironment,
   configValue,
   isPlaceholder,
   loadEnvFile,
@@ -113,7 +114,8 @@ Environment:
   CATVOX_ENVIRONMENT                       Required. Environment name; must be integration-safe.
   CATVOX_INTEGRATION_SAFE_ENVIRONMENTS     Comma-separated mutation-safe env names. Defaults to dev.
   CATVOX_INTEGRATION_MUTATIONS_ALLOWED=1  Required for Firestore-mutating tests.
-  CATVOX_PROJECT_ID                        Required. GCP/Firebase project ID.
+  CATVOX_PROJECT_ID                        Required. GCP/Firebase project ID; must be the one in the environment's xcconfig.
+  CATVOX_ENV_CONFIG                        Optional. That xcconfig. Defaults to config/environments/<env>.xcconfig.
   CATVOX_SIGNED_UPLOAD_URL_ENDPOINT        Required. getSignedUploadURL endpoint.
   CATVOX_ANALYSE_VIDEO_ENDPOINT            Required. analyseVideo endpoint.
   CATVOX_APP_CHECK_DEBUG_TOKEN             Required. Registered Firebase App Check debug token.
@@ -643,6 +645,11 @@ async function main(): Promise<void> {
       environmentName,
       integrationSafeEnvironments,
     });
+    assertProjectBelongsToEnvironment(
+      environmentName,
+      projectId,
+      configValue(process.env, 'CATVOX_ENV_CONFIG')
+    );
   } catch (error) {
     usage();
     throw error;

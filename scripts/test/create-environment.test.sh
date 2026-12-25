@@ -15,9 +15,6 @@
 # enabled), before the first mutation after it. Positive controls prove valid
 # inputs still run end to end, so no refusal passes for an unrelated reason.
 # Every run gets a private TMPDIR that must be empty when the run ends.
-#
-# Not yet listed in the Makefile's scripts-test target; until it is,
-# scripts/test/write-environment-config.test.sh runs it.
 
 set -uo pipefail
 
