@@ -24,7 +24,9 @@
 # them), and a GitHub repository whose environments can be listed (gh answers a
 # missing repository and a missing environment with the same 404, so step 5 could
 # not tell them apart). Found out later, each would leave something behind once
-# step 6 has deleted the state a re-run needs.
+# step 6 has deleted the state a re-run needs. This does not prove that the region
+# and the repository are this environment's: a wrong region, or another repository
+# this account can see, still passes, and step 4 or 5 then finds nothing to delete.
 #
 # Order matters and is load-bearing:
 #   1. empty the force_destroy=false raw-videos bucket so Terraform can delete it;
@@ -236,8 +238,9 @@ purge_bucket "gcf-v2-sources-${PROJECT_NUMBER}-${REGION}"
 
 # 5 — Delete the GitHub Environment and its secrets, BEFORE the state bucket. gh
 #     is a required tool (checked up front), so reaching here means it is present.
-#     Tolerate only a genuine 404 (already gone: the repository's environments
-#     were listed before step 1); a 403 / auth / network / malformed error aborts.
+#     Tolerate only a genuine 404; a 403 / auth / network / malformed error aborts.
+#     The listing before step 1 rules out a repository that does not exist, so a 404
+#     means already gone, provided that GITHUB_REPO is this environment's repository.
 #     Doing this before the irreversible state-bucket deletion means a gh failure
 #     leaves the state bucket intact, so a re-run can still terraform-init and
 #     retry the GitHub cleanup.

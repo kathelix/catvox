@@ -211,7 +211,7 @@ grep -q "still present" "$SANDBOX/o9" || fail "S9 should report the surviving bu
 ok "a bucket that survives deletion aborts loudly (not masked)"
 
 # 10. [P2 fix] gh DELETE 404 -> tolerated (already gone), run succeeds. The listing
-# answers, so the 404 is about the environment and not the repository (case 21).
+# answers, so the 404 is not about a repository that does not exist (case 21).
 run CONFIRM=destroy MOCK_GH_404=1 >"$SANDBOX/o10" 2>&1 || fail "S10 should tolerate a 404: $(cat "$SANDBOX/o10")"
 grep -q "not present or already deleted" "$SANDBOX/o10" || fail "S10 should report the env as already gone"
 grep -qxF "delbucket:gs://catvox-tf-state-proj" "$DLOG" || fail "S10 should reach state-bucket deletion"

@@ -773,6 +773,17 @@ It also stops before the first change if something a later step relies on is mis
 
 The output shows the error from `gcloud` or `gh`. Fix the cause and re-run.
 
+These checks do not prove that the region and the repository are the right ones. A
+`CATVOX_FUNCTION_REGION` or `GITHUB_REPO` exported in the shell overrides the
+environment's own, and `docs/CUTOVER_AND_ROLLBACK.md` has you export the first. With a
+wrong region, or another repository you can see, the teardown finds nothing to delete in
+step 4 or 5, reports success, and leaves the sources bucket or the GitHub Environment
+behind. Clear both before you start:
+
+```bash
+unset CATVOX_FUNCTION_REGION GITHUB_REPO
+```
+
 What it does, in order (the order is load-bearing):
 
 1. Empties the `catvox-raw-videos-<project-id>` bucket — it is
