@@ -203,6 +203,7 @@ function terraformEnvironment() {
     ...process.env,
     GOOGLE_CLOUD_QUOTA_PROJECT: requiredValue('CATVOX_PROJECT_ID'),
     TF_VAR_environment_name: environmentName,
+    TF_VAR_environment_protected: requiredValue('CATVOX_ENVIRONMENT_PROTECTED'),
     TF_VAR_project_id: requiredValue('CATVOX_PROJECT_ID'),
     TF_VAR_region: requiredValue('CATVOX_FUNCTION_REGION'),
     TF_VAR_firestore_location: requiredValue('CATVOX_FIRESTORE_LOCATION'),

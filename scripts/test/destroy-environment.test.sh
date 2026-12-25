@@ -91,7 +91,7 @@ run() {  # trailing KEY=val overrides
   : > "$DLOG"; : > "$DELETED"
   env -i PATH="$PATH_HERMETIC" DLOG="$DLOG" DELETED="$DELETED" \
     CATVOX_ENVIRONMENT=sbx CATVOX_PROJECT_ID=proj CATVOX_FUNCTION_REGION=us-central1 \
-    CATVOX_TF_STATE_BUCKET=catvox-tf-state-proj \
+    CATVOX_TF_STATE_BUCKET=catvox-tf-state-proj CATVOX_ENVIRONMENT_PROTECTED=false \
     "$@" bash "$SCRIPT"
 }
 line_of() { grep -nF "$1" "$DLOG" | head -1 | cut -d: -f1; }
@@ -223,5 +223,17 @@ fi
 grep -qF "could not determine the status of catvox-raw-videos-proj" "$SANDBOX/o16" || fail "S16 should report indeterminate status: $(cat "$SANDBOX/o16")"
 grep -q "make:terraform-destroy" "$DLOG" && fail "S16 must abort at step 1, before terraform destroy"
 ok "a 404 naming another bucket aborts (not read as absent)"
+
+# 17. An environment that does not declare its tier -> refuse before anything is
+# touched. Reading it as mutable would skip the protected gate and empty the
+# videos bucket. ALLOW_PROTECTED_DESTROY is not a way round it.
+for tier in "" TRUE; do
+  if run CATVOX_ENVIRONMENT_PROTECTED="$tier" CONFIRM=destroy ALLOW_PROTECTED_DESTROY=sbx >"$SANDBOX/o17" 2>&1; then
+    fail "S17 expected refusal for tier '$tier'"
+  fi
+  grep -qF "its security tier is not declared" "$SANDBOX/o17" || fail "S17 should explain the undeclared tier: $(cat "$SANDBOX/o17")"
+  [[ ! -s "$DLOG" ]] || fail "S17 must refuse before any call: $(cat "$DLOG")"
+done
+ok "refuses an environment whose tier is not declared, before touching anything"
 
 echo "PASS ($pass cases)"

@@ -16,6 +16,22 @@ variable "environment_name" {
   }
 }
 
+variable "environment_protected" {
+  description = <<-EOT
+    Security tier of this environment (ADR-0026): "true" for protected, "false"
+    for mutable. Sourced from CATVOX_ENVIRONMENT_PROTECTED in
+    config/environments/<env>.xcconfig. There is no default, so an environment
+    that does not declare its tier cannot be planned or applied.
+  EOT
+  type        = string
+  nullable    = false
+
+  validation {
+    condition     = contains(["true", "false"], var.environment_protected)
+    error_message = "environment_protected must be exactly true or false. Set CATVOX_ENVIRONMENT_PROTECTED in the matching xcconfig."
+  }
+}
+
 variable "project_id" {
   description = "GCP/Firebase project ID for this CatVox environment. Sourced from CATVOX_PROJECT_ID in config/environments/<env>.xcconfig."
   type        = string
@@ -60,6 +76,8 @@ variable "app_check_debug_token" {
     Mark as sensitive — never commit the value to source control.
     Generate a UUID4 locally and store it in the environment tfvars / GitHub secret.
     Optional. Its presence dictates whether the debug token is registered.
+    Refused when environment_protected is "true": anyone holding a registered
+    debug token passes App Check.
   EOT
   type        = string
   default     = null

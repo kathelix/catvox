@@ -171,12 +171,54 @@ case_missing_config_requires_explicit_project_id() {
   fi
 }
 
+# The security tier must reach Terraform from the xcconfig, and an undeclared one
+# must arrive empty (which Terraform refuses), never as the mutable "false".
+# Prints the tier Terraform would receive for a config holding the given line.
+tier_passed_to_terraform() {  # $1 = xcconfig line, may be empty
+  local config="${tmpdir}/tier.xcconfig" dump_mk="${tmpdir}/dump-tf-env.mk" args
+  printf 'CATVOX_PROJECT_ID = proj\n%s\n' "$1" > "$config"
+  printf '.PHONY: dump-tf-env\ndump-tf-env:\n\t@$(catvox_tf_env_args) bash -c '"'"'printf "tier=[%%s]\\n" "$$TF_VAR_environment_protected"'"'"'\n' > "$dump_mk"
+  args=(-f Makefile -f "$dump_mk" "CATVOX_ENV_CONFIG=$config" "CATVOX_ENV_CACHE_DIR=${tmpdir}/tier-cache")
+  rm -rf "${tmpdir}/tier-cache"
+  env -u CATVOX_ENVIRONMENT_PROTECTED make "${args[@]}" dump-tf-env 2>/dev/null
+}
+
+case_tier_reaches_terraform() {
+  local line want got
+  while IFS='|' read -r line want; do
+    got="$(tier_passed_to_terraform "$line")"
+    if [[ "$got" != "$want" ]]; then
+      note "config line '${line}': expected ${want}, got: ${got}"
+      return 1
+    fi
+  done <<'CASES'
+CATVOX_ENVIRONMENT_PROTECTED = true|tier=[true]
+CATVOX_ENVIRONMENT_PROTECTED = false|tier=[false]
+|tier=[]
+CASES
+}
+
+# scripts/smoke.mjs builds its own TF_VAR_* set and no CI job runs it, so a
+# variable added only to the Makefile would first fail at a protected smoke.
+case_smoke_passes_the_same_terraform_variables() {
+  local from_make from_smoke
+  from_make="$(grep '^catvox_tf_env_args = ' Makefile | grep -oE 'TF_VAR_[a-z_]+' | sort -u)"
+  from_smoke="$(sed -n '/^function terraformEnvironment/,/^}/p' scripts/smoke.mjs | grep -oE 'TF_VAR_[a-z_]+' | sort -u)"
+  if [[ -z "$from_make" || "$from_make" != "$from_smoke" ]]; then
+    note "Makefile and scripts/smoke.mjs pass different Terraform variables:"
+    note "$(diff <(echo "$from_make") <(echo "$from_smoke"))"
+    return 1
+  fi
+}
+
 printf 'makefile env-cache tests\n'
 run_case cache_filename_encodes_default_path
 run_case distinct_cache_per_config_path
 run_case cache_hit_on_repeat
 run_case cache_invalidates_on_xcconfig_touch
 run_case missing_config_requires_explicit_project_id
+run_case tier_reaches_terraform
+run_case smoke_passes_the_same_terraform_variables
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 if [[ "$fail" -ne 0 ]]; then

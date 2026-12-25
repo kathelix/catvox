@@ -22,6 +22,7 @@
 #   - an App Check debug token (APP_CHECK_DEBUG_TOKEN, or one already in the
 #     tfvars file) is refused unless config/environments/<env>.xcconfig sets
 #     CATVOX_ENVIRONMENT_PROTECTED = false;
+#   - that xcconfig must declare the tier, true or false, even without a token;
 #   - an existing terraform/core/env/<env>.tfvars is kept as-is, so a supplied
 #     ALERT_EMAIL or APP_CHECK_DEBUG_TOKEN that differs from it is refused
 #     rather than silently ignored; the file must be in the plain one-line form
@@ -206,6 +207,18 @@ refuse_debug_token_unless_mutable() {
       ;;
   esac
   exit 1
+}
+
+# Every run needs the tier, with or without a token: Terraform has no default for
+# it, and the plan that would refuse runs only after the cloud bootstrap.
+require_declared_tier() {
+  local tier
+  tier="$("${SCRIPT_DIR}/lib/read-xcconfig-value.sh" "${ENV_CONFIG}" CATVOX_ENVIRONMENT_PROTECTED)"
+  if [[ "${tier}" != "true" && "${tier}" != "false" ]]; then
+    echo "The security tier of '${ENVIRONMENT}' is not declared." >&2
+    echo "${ENV_CONFIG} must exist and set CATVOX_ENVIRONMENT_PROTECTED to true or false (found: '${tier}')." >&2
+    exit 1
+  fi
 }
 
 refuse_tfvars_mismatch() {  # $1 = supplied variable, $2 = tfvars key
@@ -407,6 +420,7 @@ if [[ -f "${TFVARS_FILE}" ]]; then
 else
   require_value ALERT_EMAIL "${ALERT_EMAIL}"
 fi
+require_declared_tier
 
 # Terraform formatting, last: no cloud call, but the plan that would otherwise
 # trip on it runs only after the cloud bootstrap.

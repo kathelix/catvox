@@ -211,6 +211,17 @@ resource "google_firebase_app_check_debug_token" "ios_dev" {
   app_id       = google_firebase_apple_app.ios.app_id
   display_name = "CatVox ${var.environment_name} App Check debug token"
   token        = var.app_check_debug_token
+
+  # Anyone holding a registered debug token passes App Check, so a protected
+  # environment must never have one (ADR-0026). This instance exists only when a
+  # token was supplied, so a protected plan without a token is unaffected, and
+  # one with a token fails as a whole before anything is applied.
+  lifecycle {
+    precondition {
+      condition     = var.environment_protected == "false"
+      error_message = "Refusing to register an App Check debug token: ${var.environment_name} is a protected environment. Remove app_check_debug_token from its tfvars file and TF_VAR_APP_CHECK_DEBUG_TOKEN from its GitHub Environment secrets."
+    }
+  }
 }
 
 data "google_firebase_apple_app_config" "ios" {

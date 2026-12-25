@@ -15,6 +15,7 @@
 #   ALLOW_PROTECTED_DESTROY=<env>        additionally required, and must equal
 #                                        CATVOX_ENVIRONMENT, when the environment
 #                                        is protected (CATVOX_ENVIRONMENT_PROTECTED=true).
+#   An environment whose tier is neither true nor false is refused outright.
 #
 # Order matters and is load-bearing:
 #   1. empty the force_destroy=false raw-videos bucket so Terraform can delete it;
@@ -47,7 +48,7 @@ ENVIRONMENT="${CATVOX_ENVIRONMENT:?CATVOX_ENVIRONMENT is required}"
 PROJECT_ID="${CATVOX_PROJECT_ID:?CATVOX_PROJECT_ID is required}"
 REGION="${CATVOX_FUNCTION_REGION:-}"
 STATE_BUCKET="${CATVOX_TF_STATE_BUCKET:-catvox-tf-state-${PROJECT_ID}}"
-PROTECTED="${CATVOX_ENVIRONMENT_PROTECTED:-false}"
+PROTECTED="${CATVOX_ENVIRONMENT_PROTECTED:-}"
 TFVARS_FILE="${CATVOX_TF_VARS_FILE:-terraform/core/env/${ENVIRONMENT}.tfvars}"
 CONFIRM="${CONFIRM:-}"
 ALLOW_PROTECTED_DESTROY="${ALLOW_PROTECTED_DESTROY:-}"
@@ -65,6 +66,13 @@ require_tool gh   # step 5 deletes the GitHub Environment + secrets; a partial
 if [[ "$CONFIRM" != "destroy" ]]; then
   echo "Refusing to destroy '${ENVIRONMENT}' — this deletes its infrastructure." >&2
   echo "Re-run with: make environment-destroy CATVOX_ENVIRONMENT=${ENVIRONMENT} CONFIRM=destroy" >&2
+  exit 1
+fi
+# An undeclared tier is not proof of a mutable environment, and the core
+# terraform destroy would refuse it only after step 1 emptied the videos bucket.
+if [[ "$PROTECTED" != "true" && "$PROTECTED" != "false" ]]; then
+  echo "Refusing to destroy '${ENVIRONMENT}': its security tier is not declared (CATVOX_ENVIRONMENT_PROTECTED: '${PROTECTED}')." >&2
+  echo "Set CATVOX_ENVIRONMENT_PROTECTED to true or false in config/environments/${ENVIRONMENT}.xcconfig, then re-run." >&2
   exit 1
 fi
 if [[ "$PROTECTED" == "true" && "$ALLOW_PROTECTED_DESTROY" != "$ENVIRONMENT" ]]; then

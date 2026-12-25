@@ -13,7 +13,7 @@ resource "google_service_account" "backend_sa" {
   description  = "Least-privilege runtime identity for CatVox Cloud Functions (TRD §6.3)."
 }
 
-# Vertex AI — call Gemini 2.5 Flash for multimodal video analysis.
+# Vertex AI — call Gemini for multimodal video analysis.
 resource "google_project_iam_member" "aiplatform_user" {
   project = var.project_id
   role    = "roles/aiplatform.user"

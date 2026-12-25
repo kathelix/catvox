@@ -353,6 +353,19 @@ if run APP_CHECK_DEBUG_TOKEN="$TOKEN"; then fail "C12 expected refusal when the 
 assert_refused_before_cloud C12 "cannot confirm 'sbx' is a mutable environment"
 ok "refuses a debug token when the xcconfig or its tier key is missing"
 
+# 12b. No token, but the tier is still undeclared, missing, or non-canonical ->
+# refuse: Terraform would, but only after the project and buckets exist.
+reset absent
+if run; then fail "C12b expected refusal when the tier key is absent"; fi
+assert_refused_before_cloud C12b "The security tier of 'sbx' is not declared."
+reset TRUE
+if run; then fail "C12b expected refusal for tier value TRUE"; fi
+assert_refused_before_cloud C12b "(found: 'TRUE')"
+rm -f "$CFG"
+if run; then fail "C12b expected refusal when the xcconfig is missing"; fi
+assert_refused_before_cloud C12b "The security tier of 'sbx' is not declared."
+ok "refuses an environment that does not declare its tier, before any cloud call"
+
 # 13. Debug token with a non-canonical tier value -> refuse (committed booleans
 # are lowercase true/false only).
 reset FALSE

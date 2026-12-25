@@ -358,7 +358,7 @@ Per-environment conventions:
 
 ### 7.3 Current Environments
 
-`CATVOX_ENVIRONMENT_PROTECTED` (`true`/`false`) is the single config switch that classifies an environment's security tier (ADR-0026): a **mutable** environment keeps the developer path frictionless, a **protected** environment is secure-by-default.
+`CATVOX_ENVIRONMENT_PROTECTED` (`true`/`false`) is the single config switch that classifies an environment's security tier (ADR-0026): a **mutable** environment keeps the developer path frictionless, a **protected** environment is secure-by-default. The Makefile passes it to Terraform as `environment_protected`, which has no default: an environment that does not declare its tier cannot be planned, applied, created, or destroyed.
 
 The roster below is the single source of truth for the environments that currently exist — **one row per environment**, so adding or removing an environment is a single-line edit. Each column is one way environments differ; the rest of this section, and the other documents, refer to environments by tier rather than by name.
 
@@ -379,7 +379,7 @@ Each column is governed by one config key or mechanism. The table below records 
 | WIF ref scope | `CATVOX_GCP_WIF_GITHUB_REF` | yes | ADR-0024 |
 | iOS app deletion policy | `CATVOX_FIREBASE_IOS_APP_DELETION_POLICY` | yes | ADR-0026 |
 | Integration-safe | `CATVOX_INTEGRATION_SAFE_ENVIRONMENTS` | yes | ADR-0026 |
-| App Check debug token | `TF_VAR_APP_CHECK_DEBUG_TOKEN` presence | no | ADR-0026 |
+| App Check debug token | `TF_VAR_APP_CHECK_DEBUG_TOKEN` presence; Terraform refuses it on the protected tier | no | ADR-0026 |
 | GitHub Environment protection | `make configure-github-environment` | no | ADR-0024 |
 | First Terraform apply | operator runbook | no | ADR-0024 |
 | Promotion path | CI/CD pipeline (§8) | no | runbook |
