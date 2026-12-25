@@ -19,6 +19,13 @@
 #   an environment whose tier is not certain is refused outright, and so is a
 #   project or state bucket that is not the one in that xcconfig.
 #
+# Before step 1 changes anything, everything a later step relies on must be known:
+# the function region and the project number (the bucket in step 4 is named after
+# them), and a GitHub repository whose environments can be listed (gh answers a
+# missing repository and a missing environment with the same 404, so step 5 could
+# not tell them apart). Found out later, each would leave something behind once
+# step 6 has deleted the state a re-run needs.
+#
 # Order matters and is load-bearing:
 #   1. empty the force_destroy=false raw-videos bucket so Terraform can delete it;
 #   2. terraform destroy (core) — honours the iOS app deletion_policy (ABANDON/DELETE);
@@ -90,7 +97,26 @@ echo "Keeps the GCP project; removes Terraform-managed resources, the script-cre
 echo "state + Functions-source buckets, and the GitHub Environment."
 echo
 
-PROJECT_NUMBER="$(gcloud projects describe "$PROJECT_ID" --format='value(projectNumber)' 2>/dev/null || true)"
+# What later steps rely on (see the header). The lookups are read-only, and their
+# stderr is left alone, so gcloud's and gh's own errors reach the operator.
+if [[ -z "$REGION" ]]; then
+  echo "ERROR: CATVOX_FUNCTION_REGION is required to find the Functions sources bucket; aborting before any change" >&2
+  exit 1
+fi
+if ! PROJECT_NUMBER="$(gcloud projects describe "$PROJECT_ID" --format='value(projectNumber)')"; then
+  echo "ERROR: could not look up project ${PROJECT_ID} (see gcloud's error above); aborting before any change" >&2
+  exit 1
+fi
+if [[ -z "$PROJECT_NUMBER" ]]; then
+  echo "ERROR: gcloud returned no project number for ${PROJECT_ID}; aborting before any change" >&2
+  exit 1
+fi
+if ! gh api "repos/${REPO}/environments" >/dev/null; then
+  echo "ERROR: could not list the GitHub Environments of ${REPO} (see gh's error above); aborting before any change" >&2
+  echo "Check GITHUB_REPO and gh auth status, then re-run." >&2
+  exit 1
+fi
+
 RAW_VIDEOS_BUCKET="catvox-raw-videos-${PROJECT_ID}"
 
 # Terraform requires alert_email (no default). Its value is irrelevant when
@@ -206,19 +232,15 @@ fi
 # 4 — Delete the script-created Cloud Functions Gen2 sources bucket (outside the
 #     Terraform graph — Terraform manages only its IAM, removed in step 2).
 echo "4/6 Deleting Cloud Functions sources bucket ..."
-if [[ -n "$PROJECT_NUMBER" && -n "$REGION" ]]; then
-  src_bucket="gcf-v2-sources-${PROJECT_NUMBER}-${REGION}"
-  purge_bucket "$src_bucket"
-else
-  echo "  project number or region unavailable; skipping sources bucket"
-fi
+purge_bucket "gcf-v2-sources-${PROJECT_NUMBER}-${REGION}"
 
 # 5 — Delete the GitHub Environment and its secrets, BEFORE the state bucket. gh
 #     is a required tool (checked up front), so reaching here means it is present.
-#     Tolerate only a genuine 404 (already gone); a 403 / auth / network /
-#     malformed error aborts. Doing this before the irreversible state-bucket
-#     deletion means a gh failure leaves the state bucket intact, so a re-run can
-#     still terraform-init and retry the GitHub cleanup.
+#     Tolerate only a genuine 404 (already gone: the repository's environments
+#     were listed before step 1); a 403 / auth / network / malformed error aborts.
+#     Doing this before the irreversible state-bucket deletion means a gh failure
+#     leaves the state bucket intact, so a re-run can still terraform-init and
+#     retry the GitHub cleanup.
 echo "5/6 Deleting GitHub Environment '${ENVIRONMENT}' ..."
 # Only stderr is captured: gh prints the response body to stdout without a newline,
 # so with both streams together its error would not be on a line of its own.

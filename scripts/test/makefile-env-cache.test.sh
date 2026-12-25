@@ -191,9 +191,13 @@ done
 write_tier_config() {  # one tier assignment per argument
   local value
   printf '%s\n' 'CATVOX_ENVIRONMENT = tiertest' 'CATVOX_PROJECT_ID = proj' \
-    'CATVOX_TF_STATE_BUCKET = catvox-tf-state-proj' 'CATVOX_GCP_WIF_GITHUB_REF = refs/heads/main' > "$tier_cfg"
+    'CATVOX_TF_STATE_BUCKET = catvox-tf-state-proj' 'CATVOX_GCP_WIF_GITHUB_REF = refs/heads/main' \
+    'CATVOX_FUNCTION_REGION = us-central1' > "$tier_cfg"
   for value in "$@"; do printf 'CATVOX_ENVIRONMENT_PROTECTED = %s\n' "$value" >> "$tier_cfg"; done
 }
+
+# environment-destroy needs the project number before it changes anything.
+echo 'if [[ "$1 $2" == "projects describe" ]]; then echo 123456; fi' >> "${tier_bin}/gcloud"
 
 # Usage: tier_make <target> [KEY=val make arguments]. Set TIER_SHELL to export
 # that CATVOX_ENVIRONMENT_PROTECTED. The cache is kept between calls.

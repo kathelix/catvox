@@ -35,7 +35,9 @@ args="$*"
 warning() { [[ -z "${MOCK_WARNING:-}" ]] || echo "$MOCK_WARNING" >&2; }
 more() { [[ -z "${MOCK_MORE_LINES:-}" ]] || cat "$MOCK_MORE_LINES" >&2; }
 case "$args" in
-  *"projects describe"*) printf '%s\n' "${MOCK_PROJECT_NUMBER-123456}";;
+  *"projects describe"*)  # MOCK_PROJECT_ERROR: the lookup fails with this text
+    [[ -n "${MOCK_PROJECT_ERROR:-}" ]] && { echo "ERROR: (gcloud.projects.describe) $MOCK_PROJECT_ERROR" >&2; exit 1; }
+    printf '%s\n' "${MOCK_PROJECT_NUMBER-123456}";;
   *"storage ls"*)  # PostHog state existence probe (3-way, like real gcloud)
     [[ -n "${MOCK_POSTHOG_STATE:-}" ]] && { echo "${gsurl%/**}/default.tfstate"; exit 0; }
     warning
@@ -84,6 +86,17 @@ request_failed() {  # $1 = message, $2 = status
   [[ -z "${MOCK_MORE_LINES:-}" ]] || cat "$MOCK_MORE_LINES" >&2
   exit 1
 }
+# Only kathelix/catvox exists. For any other repository both calls get the 404 that
+# a missing environment gets. MOCK_LIST_ERROR: the listing fails with this text.
+case "$*" in
+  "api repos/kathelix/catvox/environments")
+    [[ -n "${MOCK_LIST_ERROR:-}" ]] && { echo "$MOCK_LIST_ERROR" >&2; exit 1; }
+    printf '{"total_count":0,"environments":[]}'; exit 0;;
+  "api --method DELETE repos/kathelix/catvox/environments/sbx") ;;
+  "api repos/"*"/environments" | "api --method DELETE repos/"*"/environments/sbx") request_failed "Not Found" 404;;
+  *) echo "gh mock: unexpected call: $*" >&2; exit 1;;
+esac
+# The switches below are for the DELETE.
 # MOCK_GH_ERROR: no response at all, only this text on stderr (nothing if empty).
 if [[ -n "${MOCK_GH_ERROR+set}" ]]; then
   [[ -z "$MOCK_GH_ERROR" ]] || printf '%s\n' "$MOCK_GH_ERROR" >&2
@@ -197,9 +210,11 @@ fi
 grep -q "still present" "$SANDBOX/o9" || fail "S9 should report the surviving bucket"
 ok "a bucket that survives deletion aborts loudly (not masked)"
 
-# 10. [P2 fix] gh DELETE 404 -> tolerated (already gone), run succeeds.
+# 10. [P2 fix] gh DELETE 404 -> tolerated (already gone), run succeeds. The listing
+# answers, so the 404 is about the environment and not the repository (case 21).
 run CONFIRM=destroy MOCK_GH_404=1 >"$SANDBOX/o10" 2>&1 || fail "S10 should tolerate a 404: $(cat "$SANDBOX/o10")"
 grep -q "not present or already deleted" "$SANDBOX/o10" || fail "S10 should report the env as already gone"
+grep -qxF "delbucket:gs://catvox-tf-state-proj" "$DLOG" || fail "S10 should reach state-bucket deletion"
 ok "gh Environment 404 is tolerated"
 
 # 10b. Regression: as 10, but a warning precedes both "absent" answers (the PostHog
@@ -338,5 +353,37 @@ assert_not_absent "gh 404 text inside another line" "$no_delete" MOCK_POSTHOG_ST
 # first: terraform init needs the bucket.)
 assert_not_absent "state bucket missing" "$no_state" MOCK_NO_STATE_BUCKET=1
 ok "an answer that does not prove absence aborts before the state bucket is touched"
+
+# 20. The sources bucket is named after the project number and the region. Without
+# either, step 4 used to skip the bucket, and the run went on to delete the state
+# bucket and report success. It now stops before the first change.
+assert_stops_unchanged() {  # $1 = what, $2 = the script's message, $3 = the tool's own error, if any; trailing KEY=val overrides
+  local what="$1" message="$2" error="$3" text; shift 3
+  if run "$@" CONFIRM=destroy >"$SANDBOX/o20" 2>&1; then
+    fail "S20 expected abort: $what"
+  fi
+  for text in "$message" "$error"; do
+    grep -qF -- "$text" "$SANDBOX/o20" || fail "S20 should say '$text' ($what): $(cat "$SANDBOX/o20")"
+  done
+  [[ ! -s "$DLOG" ]] || fail "S20 must stop before any change ($what): $(cat "$DLOG")"
+}
+no_lookup="could not look up project proj"
+denied="[ci@example.com] does not have permission to access projects instance [proj] (or it may not exist): The caller does not have permission. This command is authenticated as ci@example.com which is the active account specified by the [core/account] property"
+expired="There was a problem refreshing your current auth tokens: Reauthentication failed. cannot prompt during non-interactive execution."
+assert_stops_unchanged "project not visible" "$no_lookup" "$denied" MOCK_PROJECT_ERROR="$denied"
+assert_stops_unchanged "expired credentials" "$no_lookup" "$expired" MOCK_PROJECT_ERROR="$expired"
+assert_stops_unchanged "no project number" "gcloud returned no project number for proj" "" MOCK_PROJECT_NUMBER=
+assert_stops_unchanged "region empty" "CATVOX_FUNCTION_REGION is required" "" CATVOX_FUNCTION_REGION=
+assert_stops_unchanged "region unset" "CATVOX_FUNCTION_REGION is required" "" env -u CATVOX_FUNCTION_REGION
+ok "an unknown project number or region stops the run before any change"
+
+# 21. gh answers a missing repository, or one this account cannot see, exactly as
+# it answers a missing environment, so a mistyped GITHUB_REPO used to read as
+# "already deleted". The environments must be listable before the first change.
+no_list="could not list the GitHub Environments of"
+offline='Get "https://api.github.com/repos/kathelix/catvox/environments": dial tcp 127.0.0.1:443: connect: connection refused'
+assert_stops_unchanged "mistyped repository" "$no_list kathelix/catvoxx" "gh: Not Found (HTTP 404)" GITHUB_REPO=kathelix/catvoxx
+assert_stops_unchanged "listing cannot connect" "$no_list kathelix/catvox" "$offline" MOCK_LIST_ERROR="$offline"
+ok "a repository whose environments cannot be listed stops the run before any change"
 
 echo "PASS ($pass cases)"

@@ -763,6 +763,16 @@ bucket that is not the one in the environment's xcconfig. `make terraform-destro
 `make posthog-terraform-destroy`, which destroy one Terraform root each, apply the same
 gate.
 
+It also stops before the first change if something a later step relies on is missing:
+
+- `CATVOX_FUNCTION_REGION` is not set, or `gcloud` cannot give the project number. The
+  Cloud Functions sources bucket is named after both.
+- `gh` cannot list the environments of the repository (`GITHUB_REPO`, by default
+  `kathelix/catvox`). A repository that does not exist gives the same 404 as an
+  environment that is already gone.
+
+The output shows the error from `gcloud` or `gh`. Fix the cause and re-run.
+
 What it does, in order (the order is load-bearing):
 
 1. Empties the `catvox-raw-videos-<project-id>` bucket — it is
