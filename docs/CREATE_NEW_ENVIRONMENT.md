@@ -785,21 +785,17 @@ script-created Terraform-state and Cloud Functions source buckets, and the
 GitHub Environment. Deleting the whole project and rotating to a fresh one for a
 new create/destroy cycle is a separate capability (#111).
 
-First clear two variables. If either is set in your shell, the teardown uses it instead
-of its normal value, and `docs/CUTOVER_AND_ROLLBACK.md` has you export the first:
+First clear `GITHUB_REPO`. If it is set in your shell, the teardown uses it instead of
+`kathelix/catvox`:
 
 ```bash
-unset CATVOX_FUNCTION_REGION GITHUB_REPO
+unset GITHUB_REPO
 ```
 
-The teardown does not check that either value is the right one. With a wrong one it
-acts on the wrong target, leaves this environment's own behind, and still reports
-success:
-
-- **Another repository you can see:** it deletes that repository's `<env>` GitHub
-  Environment and its secrets, if there is one and you may administer it (#210).
-- **A wrong region:** it deletes the project's Cloud Functions sources bucket for that
-  region, if there is one.
+The teardown does not check that this is the right repository. With another one that you
+can see, it deletes that repository's `<env>` GitHub Environment and its secrets, if
+there is one and you may administer it (#210). It leaves this environment's own behind,
+and still reports success.
 
 Environment-agnostic and config-gated:
 
@@ -816,15 +812,20 @@ bucket that is not the one in the environment's xcconfig. `make terraform-destro
 `make posthog-terraform-destroy`, which destroy one Terraform root each, apply the same
 gate.
 
-It also stops before the first change if something a later step relies on is missing:
+It also stops before the first change if something a later step relies on is missing or
+wrong. The Cloud Functions sources bucket is named after the first two:
 
-- `CATVOX_FUNCTION_REGION` is not set, or `gcloud` cannot give the project number. The
-  Cloud Functions sources bucket is named after both.
+- `CATVOX_FUNCTION_REGION` is not the one in the environment's xcconfig, or the xcconfig
+  does not assign a real value exactly once. A value set in your shell overrides the
+  file, and `docs/CUTOVER_AND_ROLLBACK.md` has you export one. If it is refused, run
+  `unset CATVOX_FUNCTION_REGION`.
+- `gcloud` cannot give the project number.
 - `gh` cannot list the environments of the repository (`GITHUB_REPO`, by default
   `kathelix/catvox`). A repository that does not exist gives the same 404 as an
   environment that is already gone.
 
-The output shows the error from `gcloud` or `gh`. Fix the cause and re-run.
+The output names the cause, with the error from `gcloud` or `gh` if there is one. Fix it
+and re-run.
 
 What it does, in order (the order is load-bearing):
 

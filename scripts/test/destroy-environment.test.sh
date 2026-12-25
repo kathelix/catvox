@@ -124,12 +124,23 @@ cp "$SANDBOX/bin/gcloud" "$SANDBOX/bin/make" "$SANDBOX/nogh/"
 for t in bash dirname grep; do ln -s "$(command -v "$t")" "$SANDBOX/nogh/$t"; done
 PATH_NOGH="$SANDBOX/nogh"
 
-# The xcconfig the script reads the tier from: one assignment per argument.
+# The xcconfig the script reads: tier_config takes one tier assignment per argument,
+# and region_config one region assignment per argument, for a mutable environment.
 CFG="$SANDBOX/sbx.xcconfig"
+base_config() {
+  printf '%s\n' "CATVOX_ENVIRONMENT = sbx" "CATVOX_PROJECT_ID = proj" "CATVOX_TF_STATE_BUCKET = catvox-tf-state-proj" > "$CFG"
+}
 tier_config() {
   local value
-  printf '%s\n' "CATVOX_ENVIRONMENT = sbx" "CATVOX_PROJECT_ID = proj" "CATVOX_TF_STATE_BUCKET = catvox-tf-state-proj" > "$CFG"
+  base_config
+  echo "CATVOX_FUNCTION_REGION = us-central1" >> "$CFG"
   for value in "$@"; do echo "CATVOX_ENVIRONMENT_PROTECTED = $value" >> "$CFG"; done
+}
+region_config() {
+  local value
+  base_config
+  echo "CATVOX_ENVIRONMENT_PROTECTED = false" >> "$CFG"
+  for value in "$@"; do echo "CATVOX_FUNCTION_REGION = $value" >> "$CFG"; done
 }
 tier_config false
 
@@ -357,9 +368,9 @@ assert_not_absent "gh 404 text inside another line" "$no_delete" MOCK_POSTHOG_ST
 assert_not_absent "state bucket missing" "$no_state" MOCK_NO_STATE_BUCKET=1
 ok "an answer that does not prove absence aborts before the state bucket is touched"
 
-# 20. The sources bucket is named after the project number and the region. Without
-# either, step 4 used to skip the bucket, and the run went on to delete the state
-# bucket and report success. It now stops before the first change.
+# 20. The sources bucket is named after the project number and the region (case 22).
+# Without the number, step 4 used to skip the bucket, and the run went on to delete
+# the state bucket and report success. It now stops before the first change.
 assert_stops_unchanged() {  # $1 = what, $2 = the script's message, $3 = the tool's own error, if any; trailing KEY=val overrides
   local what="$1" message="$2" error="$3" text; shift 3
   if run "$@" CONFIRM=destroy >"$SANDBOX/o20" 2>&1; then
@@ -376,9 +387,7 @@ expired="There was a problem refreshing your current auth tokens: Reauthenticati
 assert_stops_unchanged "project not visible" "$no_lookup" "$denied" MOCK_PROJECT_ERROR="$denied"
 assert_stops_unchanged "expired credentials" "$no_lookup" "$expired" MOCK_PROJECT_ERROR="$expired"
 assert_stops_unchanged "no project number" "gcloud returned no project number for proj" "" MOCK_PROJECT_NUMBER=
-assert_stops_unchanged "region empty" "CATVOX_FUNCTION_REGION is required" "" CATVOX_FUNCTION_REGION=
-assert_stops_unchanged "region unset" "CATVOX_FUNCTION_REGION is required" "" env -u CATVOX_FUNCTION_REGION
-ok "an unknown project number or region stops the run before any change"
+ok "an unknown project number stops the run before any change"
 
 # 21. gh answers a missing repository, or one this account cannot see, exactly as
 # it answers a missing environment, so a mistyped GITHUB_REPO used to read as
@@ -388,5 +397,38 @@ offline='Get "https://api.github.com/repos/kathelix/catvox/environments": dial t
 assert_stops_unchanged "mistyped repository" "$no_list kathelix/catvoxx" "gh: Not Found (HTTP 404)" GITHUB_REPO=kathelix/catvoxx
 assert_stops_unchanged "listing cannot connect" "$no_list kathelix/catvox" "$offline" MOCK_LIST_ERROR="$offline"
 ok "a repository whose environments cannot be listed stops the run before any change"
+
+# 22. A region left in the shell overrides the xcconfig. With a wrong one, step 4
+# deleted that region's sources bucket, or found none and skipped it, and the run
+# went on to delete the state bucket with this environment's own bucket left behind.
+# (Case 4 covers a shell region that is the xcconfig's.)
+assert_region_refused() {  # $1 = what, $2 = how this run's region reads in the message; trailing KEY=val overrides
+  local what="$1" used="$2"; shift 2
+  assert_stops_unchanged "$what" "CATVOX_FUNCTION_REGION is '$used' for this run, but 'us-central1' in $CFG" "" "$@"
+}
+tier_config false
+assert_region_refused "another region" europe-west1 CATVOX_FUNCTION_REGION=europe-west1
+assert_region_refused "another region, bucket absent" europe-west1 CATVOX_FUNCTION_REGION=europe-west1 MOCK_NO_BUCKETS=1
+assert_region_refused "region of spaces" "   " CATVOX_FUNCTION_REGION="   "
+assert_region_refused "region of tabs" $'\t\t' CATVOX_FUNCTION_REGION=$'\t\t'
+assert_region_refused "region empty" "" CATVOX_FUNCTION_REGION=
+assert_region_refused "region unset" "" env -u CATVOX_FUNCTION_REGION
+ok "a region that is not the one in the xcconfig stops the run before any change"
+
+# 23. Without one real region in the xcconfig there is nothing to compare with, even
+# when the shell holds the same text. Of two, Make takes the first and Xcode the last.
+region_config
+assert_stops_unchanged "no region in the file" "CATVOX_FUNCTION_REGION is not set in $CFG" ""
+assert_stops_unchanged "no region anywhere" "CATVOX_FUNCTION_REGION is not set in $CFG" "" CATVOX_FUNCTION_REGION=
+region_config ""
+assert_stops_unchanged "blank region in the file" "CATVOX_FUNCTION_REGION is not set in $CFG" ""
+region_config replace-with-region
+assert_stops_unchanged "placeholder region" "CATVOX_FUNCTION_REGION is not set in $CFG" "" CATVOX_FUNCTION_REGION=replace-with-region
+region_config us-central1 europe-west1
+for region in us-central1 europe-west1; do
+  assert_stops_unchanged "two regions, run uses $region" "CATVOX_FUNCTION_REGION must be assigned exactly once in $CFG" "" CATVOX_FUNCTION_REGION="$region"
+done
+tier_config false
+ok "an xcconfig without exactly one real region stops the run before any change"
 
 echo "PASS ($pass cases)"
