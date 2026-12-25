@@ -47,7 +47,7 @@ ADRs are historical records, so preserve their original decision context. If an 
 
 ## 2. Project Identity
 
-- **App:** CatVox AI — iOS app that interprets cat behavior from 10-second video clips using Gemini 2.5 Flash
+- **App:** CatVox AI — iOS app that interprets cat behavior from 10-second video clips using Gemini 3.8 Flash
 - **Company:** Kathelix Ltd
 - **Dev Bundle ID:** `com.kathelix.catvox.dev`
 - **Future Prod Bundle ID:** `com.kathelix.catvox`
@@ -321,10 +321,11 @@ Persona names in code (`CatPersona.swift` rawValues) must exactly match TRD §4.
 ### Vertex AI Call Parameters (for Cloud Function implementation)
 
 Implemented in `functions/src/gemini.ts` — update there, not here:
-- **Temperature:** 0.7
+- **Model:** `gemini-3.8-flash` on the `us` multi-region, `LOW` thinking level (see ADR-0032)
+- **Temperature:** the model default, which Google recommends for Gemini 3
 - **Response MIME type:** `application/json`
 - **Safety settings:** `BLOCK_ONLY_HIGH` (standard violence filters trip on feline hunting behavior)
-- **Max output tokens:** 2048 (Gemini 2.5 Flash is a thinking model; raised from 300 → 1024 → 2048 as reasoning budget consumed earlier values before the JSON response could complete)
+- **Max output tokens:** 2048, including thinking tokens. `LOW` peaked at 667 in the evaluation and `HIGH` at 2969, so measure again before raising the thinking level
 
 ---
 
@@ -566,9 +567,9 @@ The same rule applies at **design and planning** time. When a slice's viability 
 
 When weighing an upgrade to a model, SDK, or other third-party dependency, judge it by *this project's* workload, not the vendor's headline benchmarks. A vendor measures the axes it is selling — Gemini 3.x Flash leads with coding, reasoning, and agentic gains — which may be orthogonal to what the app actually does (CatVox runs a one-shot multimodal video+audio → structured-JSON persona task). A benchmark win on an unrelated axis is not evidence of a win on yours, and its absence is not a reason to stay put.
 
-Gate adoption on an empirical comparison on real inputs, not the spec sheet. For a model swap that means running representative production inputs through the old and new models side by side and comparing what matters to the product — here: persona tone fidelity, `responseSchema` adherence, `BLOCK_ONLY_HIGH` safety behavior on natural feline play-fighting, latency, and cost. Once the Dev/Prod split (issue #38) exists, run the comparison in Dev and promote to Prod only if no metric regresses.
+Gate adoption on an empirical comparison on real inputs, not the spec sheet. For a model swap that means running representative production inputs through the old and new models side by side and comparing what matters to the product — here: persona tone fidelity, `responseSchema` adherence, `BLOCK_ONLY_HIGH` safety behavior on natural feline play-fighting, latency, and cost. Run the comparison in Dev and promote to Prod only if no metric regresses. ADR-0032 is a worked example: blind scoring on real clips, including one with no cat, which is what separated two models that tied on accuracy and cost.
 
-Re-validate model-specific tuning rather than carrying it over blindly. A ceiling tuned to one model can be wrong for the next: `MAX_OUTPUT_TOKENS = 2048` in `functions/src/gemini.ts` was set for gemini-2.5-flash's thinking-token behavior, and a thinking-budget change in a newer model could truncate the JSON output unless re-checked.
+Re-validate model-specific tuning rather than carrying it over blindly. A ceiling tuned to one model can be wrong for the next: `MAX_OUTPUT_TOKENS = 2048` in `functions/src/gemini.ts` was set for gemini-2.5-flash, with a comment saying that thinking tokens don't count towards it. On gemini-3.8-flash they do, and `HIGH` thinking went over 2048 in 2 of 11 calls, which would have cut the JSON off. Re-check the serving location too: the same upgrade moved from `us-central1` to `us`.
 
 Prefer authoritative vendor docs over marketing pages, and confirm the lifecycle stage before depending on a version — GA vs preview, and whether *this* project still has access (per-model, per-project access policies change). Distinguish near-identical version names carefully: a stable `-flash` GA release and a restricted `-flash-preview` are different products.
 
@@ -796,7 +797,7 @@ If a feature that was originally tracked under one broad backlog item becomes se
 
 - The Firebase Functions runtime is Node.js 22. For local validation, prefer running `functions` commands under Node.js 22 so `make functions-install`, `make functions-build`, and `make functions-test` match CI and do not emit avoidable engine warnings.
 - If Node.js 22 is unavailable locally, it is acceptable to run the build under the installed Node version, but explicitly report any expected `EBADENGINE` warning as an environment mismatch rather than treating it as a workflow failure.
-- Backend integration tests may write temporary Firestore documents and are safe to run against the current Dev backend with `make functions-integration` or `npm --prefix functions run test:integration`. The suite exchanges the registered App Check debug token for a valid App Check token, verifies that both HTTP Functions reject missing App Check tokens with `401 app_check_unauthorized`, verifies the Firestore quota reservation race contract, then verifies the daily-quota contract and structured quota log. Mutating runs require both `CATVOX_INTEGRATION_MUTATIONS_ALLOWED=1` and `CATVOX_ENVIRONMENT` to be listed in `CATVOX_INTEGRATION_SAFE_ENVIRONMENTS`. Do not run Firestore-mutating integration tests against a protected environment; protected environments should use only `CATVOX_ENVIRONMENT=<env> make smoke` and the non-invasive `docs/SMOKE_CHECKLIST.md` runbook.
+- Backend integration tests may write temporary Firestore documents and are safe to run against the current Dev backend with `make functions-integration` or `npm --prefix functions run test:integration`. The suite exchanges the registered App Check debug token for a valid App Check token, verifies that both HTTP Functions reject missing App Check tokens with `401 app_check_unauthorized`, verifies the Firestore quota reservation race contract, then verifies the daily-quota contract and structured quota log. It also sends a small real cat clip through the full scan path, which makes one real Gemini call (under one US cent). Mutating runs require both `CATVOX_INTEGRATION_MUTATIONS_ALLOWED=1` and `CATVOX_ENVIRONMENT` to be listed in `CATVOX_INTEGRATION_SAFE_ENVIRONMENTS`. Do not run Firestore-mutating integration tests against a protected environment; protected environments should use only `CATVOX_ENVIRONMENT=<env> make smoke` and the non-invasive `docs/SMOKE_CHECKLIST.md` runbook.
 - Integration scripts should not import production helpers merely to reuse Firestore transaction code if doing so initializes Firebase Admin in the test process. Prefer a small, explicit test-harness Firestore probe using `@google-cloud/firestore` so local ADC and GitHub Actions WIF behave consistently.
 
 ### HLD vs TRD

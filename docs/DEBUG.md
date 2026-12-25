@@ -155,7 +155,9 @@ Firestore quota reservation race contract with temporary `usage/{userId}` data,
 then runs the daily-quota contract test: it writes a temporary usage document
 with `count: 5`, calls `getSignedUploadURL`, verifies the machine-readable HTTP
 `429` response, checks for the structured `quota_exceeded` log entry, and
-deletes temporary Firestore documents in a `finally` block.
+deletes temporary Firestore documents in a `finally` block. It also sends a
+small real cat clip through the signed upload and `analyseVideo`, so it fails if
+the Gemini call is broken. That is a real model call and costs under one US cent.
 
 Prefer the Makefile target because it accepts `CATVOX_APP_CHECK_DEBUG_TOKEN`,
 `TF_VAR_app_check_debug_token`, or the selected local `terraform/core/env/<environment>.tfvars`
@@ -217,7 +219,8 @@ been revoked in Firebase App Check.
 |---|---|---|
 | Xcode Signing & Capabilities shows `Unknown Name (QYT76L5836)`, `No Accounts`, or build fails with `No profiles for 'com.kathelix.catvox.dev' were found` | Xcode has no Apple Developer account that can access the configured team, or the exact environment bundle ID does not have a local development provisioning profile yet | Add the Apple Developer account in Xcode Settings → Accounts, verify team `QYT76L5836`, register the exact bundle ID/App ID if needed, then let automatic signing create the development profile or create one manually |
 | iOS alert says `Verification Failed`, or older Debug build alert includes `firebaseappcheck.googleapis.com`, `exchangeDebugToken`, HTTP `403`, and `App attestation failed` | Debug iPhone build refreshed App Check without a registered debug token in the process environment or local Debug token cache, or Firebase rejected the locally persisted Debug token | Launch once with `CATVOX_APP_CHECK_DEBUG_TOKEN=<fresh-registered-token> make ios-device-launch`, then retry from the app icon. If it still fails, confirm the token is registered and not revoked in Firebase App Check |
-| `Vertex AI returned invalid JSON: { "primary_emotion": ...` (truncated) | `MAX_OUTPUT_TOKENS` too low — thinking model consumed budget before finishing JSON | Raise `MAX_OUTPUT_TOKENS` in `functions/src/gemini.ts` |
+| `404` with `Publisher model … was not found or your project does not have access to it`; every scan returns HTTP `500` | The model in `functions/src/gemini.ts` was retired, or the configured Vertex location does not serve it | Check the model's retirement date and served locations, then change `MODEL` or the location (`DEFAULT_VERTEX_LOCATION` in `functions/src/config.ts`, or `CATVOX_VERTEX_LOCATION`). Compare a new model on real clips first; see ADR-0032 |
+| `Vertex AI returned invalid JSON: { "primary_emotion": ...` (truncated) | `MAX_OUTPUT_TOKENS` too low — it includes thinking tokens, so a higher thinking level leaves less room for the JSON | Raise `MAX_OUTPUT_TOKENS` or lower the thinking level in `functions/src/gemini.ts` |
 | `Retrying malformed Vertex AI analysis payload` then `Vertex AI returned malformed analysis payload` | First Gemini response was malformed, retry also failed, and the backend converted the request to a controlled `502` instead of crashing | Inspect `issues`, `attempt`, and `rawResponsePreview` in logs; if frequent, revisit prompt / output constraints or `MAX_OUTPUT_TOKENS` |
 | `FirebaseAppError: Invalid contents in the credentials file` in GitHub Actions integration tests | The test harness initialized Firebase Admin SDK against the WIF external-account Application Default Credentials (ADC) file. Google Cloud clients such as `@google-cloud/firestore` accept that CI auth path, but Firebase Admin ADC loading may reject it. | Keep direct Firestore integration probes on `@google-cloud/firestore`, or explicitly verify Firebase Admin initialization under GitHub Actions WIF before using it in `functions/integration/**`. Deployed Functions may still use Firebase Admin normally. |
 | `Empty response from Vertex AI` | Response had only `thought` parts, no output part | Check `finishReason` in the error summary; may indicate safety block or token exhaustion |
