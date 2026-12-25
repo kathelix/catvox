@@ -1,6 +1,8 @@
 import { FieldValue, Firestore, Timestamp } from '@google-cloud/firestore';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { readAnalysisFixture, verifyRealAnalysisPath } from './analysisPath';
+import { runWithCleanup } from './cleanup';
 import {
   argValue,
   assertMutationGateAllowed,
@@ -101,7 +103,9 @@ Usage:
   npm --prefix functions run test:integration
 
 Options:
-  --confirm   Required. Writes and deletes temporary Firestore usage docs.
+  --confirm   Required. Writes and deletes temporary Firestore usage docs, and
+              runs one real scan: uploads a small fixture clip through a signed
+              URL and analyses it with Gemini (under one US cent).
   --skip-log  Verify only the HTTP response, not the Cloud Logging entry.
   --env-file  Optional. Loads KEY=value lines before reading configuration.
 
@@ -117,6 +121,13 @@ Environment:
   CATVOX_FIREBASE_API_KEY                  Required. Firebase web API key for App Check exchange.
   CATVOX_IOS_BUNDLE_ID                     Required. Firebase iOS bundle ID.
 `);
+}
+
+// Under GitHub Actions, a ::warning:: line shows up as a run annotation, so a
+// retried analysis is visible on the run summary, not only in the log.
+function warnLine(message: string): void {
+  const singleLine = message.replace(/\s*\r?\n\s*/g, ' ');
+  console.warn(process.env.GITHUB_ACTIONS === 'true' ? `::warning::${singleLine}` : singleLine);
 }
 
 function currentUTCQuotaWindow(now = new Date()): UTCQuotaWindow {
@@ -637,13 +648,15 @@ async function main(): Promise<void> {
     throw error;
   }
 
+  // Read the fixture before any mutation, so a missing file fails fast.
+  const analysisFixture = readAnalysisFixture();
   const testUserId = `quota-contract-test-${Date.now()}`;
   const reservationRaceUserId = `reservation-race-test-${Date.now()}`;
+  const analysisPathUserId = `analysis-path-test-${Date.now()}`;
   const startTime = new Date(Date.now() - 1000);
   const quotaWindow = currentUTCQuotaWindow();
   const firestore = new Firestore({ projectId });
   const doc = firestore.collection('usage').doc(testUserId);
-  const reservationRaceDoc = firestore.collection('usage').doc(reservationRaceUserId);
 
   console.log('Environment:', environmentName);
   console.log('Project:', projectId);
@@ -651,9 +664,10 @@ async function main(): Promise<void> {
   console.log('Analyse endpoint:', analyseEndpoint);
   console.log('Temporary userId:', testUserId);
   console.log('Temporary reservation race userId:', reservationRaceUserId);
+  console.log('Temporary analysis path userId:', analysisPathUserId);
   console.log('App Check debug token:', describeDebugToken());
 
-  try {
+  await runWithCleanup(async () => {
     const appCheckToken = await exchangeDebugTokenForAppCheckToken();
     console.log('App Check debug token exchanged');
 
@@ -682,18 +696,28 @@ async function main(): Promise<void> {
     } else {
       await verifyStructuredLog(body.resetAt, startTime);
     }
-  } finally {
-    await Promise.all([
-      doc.delete().catch((err: unknown) => {
-        console.error('Failed to delete temporary quota doc:', err);
-      }),
-      reservationRaceDoc.delete().catch((err: unknown) => {
-        console.error('Failed to delete temporary reservation race doc:', err);
-      }),
-    ]);
-    console.log('Temporary Firestore docs deleted');
-    await firestore.terminate();
-  }
+
+    // Last, because it is the slowest check and the only one that costs money.
+    const analysis = await verifyRealAnalysisPath({
+      signedUrlEndpoint,
+      analyseEndpoint,
+      appCheckToken,
+      userId: analysisPathUserId,
+      fixture: analysisFixture,
+      warn: warnLine,
+    });
+    console.log(
+      `Real analysis path verified in ${analysis.latencyMs} ms ` +
+      `(attempt ${analysis.attempts}): ${analysis.personaType}, ` +
+      `${analysis.primaryEmotion}, confidence ${analysis.confidenceScore}`
+    );
+  }, {
+    docs: [testUserId, reservationRaceUserId, analysisPathUserId].map((userId) => ({
+      label: `usage/${userId}`,
+      delete: () => firestore.collection('usage').doc(userId).delete(),
+    })),
+    terminate: () => firestore.terminate(),
+  });
 }
 
 main().catch((err: unknown) => {

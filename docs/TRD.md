@@ -9,7 +9,7 @@
 ---
 
 ## 1. Executive Summary
-CatVox AI is a premium, minimalist iOS application designed to interpret cat behavior from short video clips using multimodal Generative AI (Gemini 2.5 Flash). The app serves as a high-tech brand ambassador for Kathelix Ltd, showcasing expertise in AI integration, Cloud architecture, and superior UX design.
+CatVox AI is a premium, minimalist iOS application designed to interpret cat behavior from short video clips using multimodal Generative AI (Gemini 3.8 Flash). The app serves as a high-tech brand ambassador for Kathelix Ltd, showcasing expertise in AI integration, Cloud architecture, and superior UX design.
 
 For MVP, the user can either record a new video in-app or select an existing video from Photos, provided the submitted clip satisfies the product limits and validation rules defined in this document.
 
@@ -87,7 +87,7 @@ For MVP, the user can either record a new video in-app or select an existing vid
 Short version:
 You are CatVox AI, a multimodal expert in feline ethology and a sophisticated creative writer. Your task is to analyze short video clips (including audio) to provide professional insights into a cat's emotional state, paired with a witty "inner monologue" translation.
 
-Full prompt: `docs/systemInstruction.md` — this is the single source of truth for the system instruction. The Cloud Function build script copies it into the deployment artifact at build time; editing the file and merging the PR is all that is required to update the live prompt. The machine-enforced JSON output schema is defined separately in `functions/src/gemini.ts` via the Google Gen AI SDK `responseSchema` for Gemini on Vertex AI; the prompt should describe behavior, not duplicate the literal schema. (See ADR-0008, ADR-0010, and ADR-0012.)
+Full prompt: `docs/systemInstruction.md` — this is the single source of truth for the system instruction. The Cloud Function build script copies it into the deployment artifact at build time; editing the file and merging the PR is all that is required to update the live prompt. The machine-enforced JSON output schema is defined separately in `functions/src/gemini.ts` via the Google Gen AI SDK `responseSchema` for Gemini on Vertex AI; the prompt should describe behavior, not duplicate the literal schema. The prompt also names the target model; §6.2 and ADR-0032 hold that choice, so update the prompt line together with them. (See ADR-0008, ADR-0010, ADR-0012, and ADR-0032.)
 
 ### 4.2 The 6 Cat Personas
 Select the archetype that best fits the observed behavior:
@@ -224,14 +224,14 @@ percentage. See ADR-0010 and ADR-0012.
 ### 6.2 Compute & API Orchestration
 * **Environment:** Firebase Cloud Functions (2nd Generation).
 * **Runtime:** Node.js 22 (TypeScript).
-* **Vertex AI Integration:** Call Gemini 2.5 Flash through the Google Gen AI SDK configured for Vertex AI (`vertexai: true`), using `fileData` (GCS URI) for multimodal analysis. See ADR-0012.
+* **Vertex AI Integration:** Call Gemini 3.8 Flash (`gemini-3.8-flash`, `LOW` thinking level) through the Google Gen AI SDK configured for Vertex AI (`vertexai: true`), using `fileData` (GCS URI) for multimodal analysis. Calls go to the `us` multi-region, because `us-central1` does not serve this model. See ADR-0012 and ADR-0032.
 
 ### 6.3 Security & Identity
 * **App Verification:** Firebase App Check mandatory for all backend entry points. App Attest is the production provider for Apple platforms; Debug Provider is used for local development. (See ADR-0002.)
 * **Debug App Check Token Persistence:** Debug iPhone builds persist a registered App Check debug token in local app `UserDefaults` after launch with `AppCheckDebugToken` or `FIRAAppCheckDebugToken`. Later Debug launches from the app icon restore that token into the process environment before Firebase App Check initializes, so token refreshes do not fall back to an unregistered generated token. If Firebase rejects the restored token, CatVox clears the stored Debug token and reports an app verification failure instead of surfacing Firebase's raw token-exchange response. This bootstrap is compiled out of Release builds; production App Check remains App Attest-only. `make ios-device-launch` passes the registered debug token from local environment variables or the selected ignored `terraform/core/env/<environment>.tfvars` without printing it. (See ADR-0016.)
 * **Secrets:** No credentials or private operator values are committed. Runtime project identity is non-secret environment configuration; true secrets remain in Secret Manager or per-environment GitHub Environment secrets.
 * **Service Account: `catvox-backend-sa`** — Runtime identity for Cloud Functions. Holds only the minimal roles required at runtime; never has CI-level access.
-    * `roles/aiplatform.user` — invoke Gemini 2.5 Flash via Vertex AI.
+    * `roles/aiplatform.user` — invoke Gemini via Vertex AI.
     * `roles/storage.objectViewer` — read video objects from GCS for Vertex AI.
     * `roles/storage.objectCreator` — create objects in GCS; required so that signed URLs generated by this SA (via `signBlob`) are honoured by GCS when the iOS client PUTs the video file.
     * `roles/datastore.user` — read/write Firestore usage documents.
@@ -354,7 +354,7 @@ Per-environment conventions:
 
 * **Firebase plist:** `CatVox/Resources/Firebase/GoogleService-Info-<environment>.plist`; the app loads the plist matching `CATVOX_ENVIRONMENT`. `make ios-validate-env-config` (and the app pre-build script) validate the selected plist against the environment's project ID, Firebase app ID, API key, and bundle ID, and CI runs the environment-agnostic structural validator `make ios-validate-env-config-structure`.
 * **iOS bundle ID:** each environment sets its own via `CATVOX_IOS_BUNDLE_ID` (see the roster in §7.3). A bundle ID that needs physical-device builds or App Attest must exist as an explicit Apple Developer App ID under team `QYT76L5836`; local Xcode account setup is workstation configuration, not a per-environment cloud artifact.
-* **Cloud Functions runtime SA:** each environment derives the same name `catvox-backend-sa` inside its own project, so the IAM principal is distinct per environment (`catvox-backend-sa@<project-id>.iam.gserviceaccount.com`). `CATVOX_FUNCTION_REGION` (default `us-central1`) and `CATVOX_VERTEX_LOCATION` are per-environment overrides.
+* **Cloud Functions runtime SA:** each environment derives the same name `catvox-backend-sa` inside its own project, so the IAM principal is distinct per environment (`catvox-backend-sa@<project-id>.iam.gserviceaccount.com`). `CATVOX_FUNCTION_REGION` (default `us-central1`) and `CATVOX_VERTEX_LOCATION` (default `us`, whatever the function region) are per-environment overrides.
 
 ### 7.3 Current Environments
 
@@ -477,7 +477,7 @@ GitHub Actions may call Makefile targets for the command body, but workflow YAML
 * **Authentication:** Same WIF setup as the Terraform pipeline. Workflows read the selected xcconfig before authentication and pass `CATVOX_GCP_WIF_PROVIDER` and `CATVOX_GCP_CI_SERVICE_ACCOUNT` to `google-github-actions/auth`.
 * **Build job (on PR and push):** `make functions-install` → `make functions-test` (TypeScript compile check plus backend unit tests).
 * **Deploy job (on merge to `main`):** Runs after build passes → `make functions-deploy` (`npm --prefix functions run build` plus `firebase deploy --only functions`).
-* **Integration job (after merge-to-main deploy):** Runs `make functions-integration` against the currently deployed integration-safe Dev environment in `kathelix-catvox-dev-2`. Integration tests may write temporary Dev data when required and must clean it up. The current suite exchanges the registered App Check debug token for a valid App Check token, verifies that both HTTP Functions reject missing App Check tokens with `401 app_check_unauthorized`, verifies the Firestore quota reservation race contract with temporary `usage/{userId}` data through a direct `@google-cloud/firestore` probe, verifies the machine-readable daily-quota HTTP `429` response and structured Cloud Logging entry, then deletes temporary documents. See ADR-0015, ADR-0017, and ADR-0018.
+* **Integration job (after merge-to-main deploy):** Runs `make functions-integration` against the currently deployed integration-safe Dev environment in `kathelix-catvox-dev-2`. Integration tests may write temporary Dev data when required and must clean it up; a failed cleanup fails the run. The current suite exchanges the registered App Check debug token for a valid App Check token, verifies that both HTTP Functions reject missing App Check tokens with `401 app_check_unauthorized`, verifies the Firestore quota reservation race contract with temporary `usage/{userId}` data through a direct `@google-cloud/firestore` probe, verifies the machine-readable daily-quota HTTP `429` response and structured Cloud Logging entry, sends a small real cat clip through the signed upload and `analyseVideo` (one real Gemini call, retried once on `429` or `5xx`), then deletes temporary documents. See ADR-0015, ADR-0017, ADR-0018, and ADR-0032.
 * **Integration auth boundary:** GitHub Actions WIF produces an external-account Application Default Credentials (ADC) file. Direct data-plane probes in `functions/integration/**` should use Google Cloud client libraries such as `@google-cloud/firestore`, which accept that ADC path. Do not initialize Firebase Admin SDK inside the integration test harness unless it has been explicitly verified under GitHub Actions WIF; Admin ADC loading can reject the CI credentials even when the deployed Cloud Functions runtime uses Firebase Admin correctly.
 * **Local Dev integration command:** Developers can run the same backend integration suite against the currently deployed Dev backend with `make functions-integration` or `npm --prefix functions run test:integration`. The Makefile target supplies selected environment values from `CATVOX_ENV_CONFIG`, sets `CATVOX_INTEGRATION_MUTATIONS_ALLOWED=1`, and passes `CATVOX_INTEGRATION_SAFE_ENVIRONMENTS=dev` for the integration-safe Dev environment. It preserves an explicitly supplied `CATVOX_APP_CHECK_DEBUG_TOKEN`; when no App Check token environment variable is present, it silently falls back to `app_check_debug_token` in the selected ignored `terraform/core/env/<environment>.tfvars` if that file/value exists. Direct `npm --prefix functions run test:integration` runs must provide the required `CATVOX_*` environment values or an integration env file.
 
