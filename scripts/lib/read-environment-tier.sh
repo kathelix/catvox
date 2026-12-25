@@ -14,17 +14,18 @@
 # The tier belongs to the environment, project, and state bucket named in the
 # same file. The caller can hold others: the shell and the make command line
 # override the xcconfig. So a caller that acts on an environment passes the three
-# values it is about to use, and any that differs from the file is refused.
-# Without them this only reports what the file says, for validators.
+# values it is about to use, and any that differs from the file is refused. Only a
+# caller that has no state bucket, such as the integration tests, leaves it out.
+# Without any of them this only reports what the file says, for validators.
 #
-# Usage: read-environment-tier.sh <xcconfig> [<environment> <project-id> <state-bucket>]
+# Usage: read-environment-tier.sh <xcconfig> [<environment> <project-id> [<state-bucket>]]
 #        (relative paths: from the repo root)
 
 set -euo pipefail
 
 die() { printf 'error: %s\n' "$*" >&2; exit 2; }
 
-[[ $# -eq 1 || $# -eq 4 ]] || die "usage: read-environment-tier.sh <xcconfig> [<environment> <project-id> <state-bucket>]"
+[[ $# -eq 1 || $# -eq 3 || $# -eq 4 ]] || die "usage: read-environment-tier.sh <xcconfig> [<environment> <project-id> [<state-bucket>]]"
 file="$1"
 [[ -n "$file" ]] || die "read-environment-tier.sh needs an xcconfig path"
 if [[ "$file" != /* ]]; then
@@ -69,9 +70,11 @@ if [[ -n "${CATVOX_ENVIRONMENT_PROTECTED+set}" && "$CATVOX_ENVIRONMENT_PROTECTED
   die "CATVOX_ENVIRONMENT_PROTECTED is '${CATVOX_ENVIRONMENT_PROTECTED}' in the shell or on the make command line, but ${tier} in ${file}. Unset it and re-run."
 fi
 
-if [[ $# -eq 4 ]]; then
+if [[ $# -ge 3 ]]; then
   require_same CATVOX_ENVIRONMENT "$2"
   require_same CATVOX_PROJECT_ID "$3"
+fi
+if [[ $# -eq 4 ]]; then
   require_same CATVOX_TF_STATE_BUCKET "$4"
 fi
 

@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -10,16 +11,22 @@ export type MutationGate = {
   integrationSafeEnvironments: Set<string>;
 };
 
-const placeholderHelperPath = [
-  join(__dirname, '../../../scripts/lib/config-placeholders.cjs'),
-  join(__dirname, '../../scripts/lib/config-placeholders.cjs'),
-].find((candidate) => existsSync(candidate));
+// This module runs from functions/integration and, compiled, from
+// functions/lib-integration/integration.
+function repositoryScript(name: string): string {
+  const path = [
+    join(__dirname, '../../../scripts/lib', name),
+    join(__dirname, '../../scripts/lib', name),
+  ].find((candidate) => existsSync(candidate));
 
-if (!placeholderHelperPath) {
-  throw new Error('Unable to locate scripts/lib/config-placeholders.cjs');
+  if (!path) {
+    throw new Error(`Unable to locate scripts/lib/${name}`);
+  }
+
+  return path;
 }
 
-const placeholderHelpers = require(placeholderHelperPath) as {
+const placeholderHelpers = require(repositoryScript('config-placeholders.cjs')) as {
   isPlaceholder(value: string): boolean;
 };
 
@@ -149,6 +156,28 @@ export function assertMutationGateAllowed(gate: MutationGate): void {
     throw new Error(
       `Refusing to touch backend data for CATVOX_ENVIRONMENT=${gate.environmentName}. ` +
       'Add it to CATVOX_INTEGRATION_SAFE_ENVIRONMENTS only for environments that are safe for mutable tests.'
+    );
+  }
+}
+
+// The mutation gate goes by environment name, while the project ID can come from
+// the shell. A safe environment's name proves nothing about another project, so
+// refuse one that is not in that environment's xcconfig.
+export function assertProjectBelongsToEnvironment(
+  environmentName: string,
+  projectId: string,
+  environmentConfig = `config/environments/${environmentName}.xcconfig`
+): void {
+  const reader = spawnSync(
+    'bash',
+    [repositoryScript('read-environment-tier.sh'), environmentConfig, environmentName, projectId],
+    { encoding: 'utf8' }
+  );
+
+  if (reader.status !== 0) {
+    throw new Error(
+      `Refusing to touch backend data in project ${projectId}: ` +
+      (reader.stderr?.trim() || reader.error?.message || `the check exited ${reader.status}`)
     );
   }
 }

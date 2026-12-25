@@ -369,6 +369,13 @@ full mutable-vs-protected difference table is in the Environment Model section o
 with `CATVOX_ENVIRONMENT=<env>`; only the CI/CD promotion pipeline names
 environments literally.
 
+**Switching environments on one machine.** Each Terraform root keeps the backend of its
+last `init`, and `make smoke` runs one in the core root. The `terraform-ci-plan`, `terraform-ci-apply`,
+and `terraform-import` targets, and the PostHog `ci-` targets, do not run `init`
+themselves, so they are refused while the root is initialized for another environment.
+Run `make terraform-init CATVOX_ENVIRONMENT=<env>` (or `make posthog-terraform-init`)
+first. The plain plan, apply, and destroy targets run their own `init`.
+
 ## Conditional Apple Developer Bundle Setup
 
 Most environment creation is cloud/Firebase setup and does not require changing

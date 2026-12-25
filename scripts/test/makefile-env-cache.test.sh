@@ -182,11 +182,45 @@ tier_args="${tmpdir}/tier-args.log"   # the same calls with all their arguments
 tier_cfg="${tmpdir}/tier.xcconfig"
 tier_cache="${tmpdir}/tier-cache"
 mkdir -p "$tier_bin"
-for tool in terraform gcloud gh; do
+for tool in terraform gcloud gh npm; do
   printf '#!/usr/bin/env bash\necho "%s $1 tier=[${TF_VAR_environment_protected-unset}]" >> "%s"\necho "%s $*" >> "%s"\n' \
     "$tool" "$tier_log" "$tool" "$tier_args" > "${tier_bin}/${tool}"
   chmod +x "${tier_bin}/${tool}"
 done
+echo 'echo "npm env=[$CATVOX_ENVIRONMENT] project=[$CATVOX_PROJECT_ID] config=[$CATVOX_ENV_CONFIG]" >> "'"$tier_args"'"' >> "${tier_bin}/npm"
+
+# `terraform init` records its backend, and -backend=false keeps the recorded one,
+# as Terraform 1.17.3 does. So these recipes run in a copy of the repository, not
+# in the roots a developer has initialized, nor in a data directory they exported.
+unset TF_DATA_DIR
+cat >> "${tier_bin}/terraform" <<'EOS'
+[[ "$1" == init ]] || exit 0
+bucket=""
+for arg in "$@"; do
+  case "$arg" in
+    -backend=false) exit 0 ;;
+    -backend-config=bucket=*) bucket="${arg#-backend-config=bucket=}" ;;
+  esac
+done
+data="${TF_DATA_DIR:-.terraform}"
+mkdir -p "$data"
+printf '{"version":3,"backend":{"type":"gcs","config":{"bucket":"%s"}}}\n' "$bucket" > "${data}/terraform.tfstate"
+EOS
+tier_repo="${tmpdir}/repo"
+mkdir -p "${tier_repo}/terraform/core" "${tier_repo}/terraform/posthog"
+cp -R Makefile scripts "$tier_repo/"
+
+# Record $1 as the bucket both roots were last initialized with; none without $1.
+initialize_roots() {
+  local root
+  for root in core posthog; do
+    rm -rf "${tier_repo}/terraform/${root}/.terraform"
+    if [[ -n "${1:-}" ]]; then
+      (cd "${tier_repo}/terraform/${root}" && "${tier_bin}/terraform" init "-backend-config=bucket=$1")
+    fi
+  done
+}
+initialize_roots catvox-tf-state-proj
 
 write_tier_config() {  # one tier assignment per argument
   local value
@@ -202,7 +236,7 @@ tier_make() {
   if [[ -n "${TIER_SHELL+set}" ]]; then shell_tier=("CATVOX_ENVIRONMENT_PROTECTED=${TIER_SHELL}"); fi
   : > "$tier_log"
   : > "$tier_args"
-  env -u MAKEFLAGS -u MAKELEVEL "${shell_tier[@]}" PATH="${tier_bin}:$PATH" make "$@" \
+  env -u MAKEFLAGS -u MAKELEVEL "${shell_tier[@]}" PATH="${tier_bin}:$PATH" make -C "$tier_repo" "$@" \
     CATVOX_ENVIRONMENT=tiertest "CATVOX_ENV_CONFIG=$tier_cfg" "CATVOX_ENV_CACHE_DIR=$tier_cache" \
     > "${tmpdir}/tier.out" 2>&1
 }
@@ -215,7 +249,7 @@ expect_tier_refused() {  # $1 = scenario; the rest are extra make arguments
     posthog-terraform-init posthog-terraform-plan posthog-terraform-ci-plan \
     "posthog-terraform-apply CONFIRM=apply" posthog-terraform-ci-apply \
     "posthog-terraform-destroy CONFIRM=destroy" "environment-destroy CONFIRM=destroy" \
-    configure-github-environment; do
+    configure-github-environment functions-integration; do
     # shellcheck disable=SC2086 # a target with its own arguments
     if tier_make $target "$@"; then
       note "${scenario}: ${target} was not refused; calls: $(cat "$tier_log")"
@@ -350,6 +384,83 @@ case_posthog_uses_the_checked_state_bucket() {
     posthog-terraform-destroy CONFIRM=destroy || return 1
 }
 
+# Terraform acts on the backend its root was last initialized with, so every value
+# above can be right and the state still be another environment's.
+tf_targets_without_init=(terraform-ci-plan terraform-ci-apply "terraform-import ADDRESS=a ID=b"
+  posthog-terraform-ci-plan posthog-terraform-ci-apply)
+tf_targets_with_init=(terraform-plan "terraform-apply CONFIRM=apply" "terraform-destroy CONFIRM=destroy"
+  posthog-terraform-plan "posthog-terraform-apply CONFIRM=apply" "posthog-terraform-destroy CONFIRM=destroy")
+
+expect_backend_refused() {  # $1 = scenario, $2 = expected message, $3 = target; the rest are make arguments
+  local scenario="$1" message="$2" target="$3"; shift 3
+  # shellcheck disable=SC2086 # a target with its own arguments
+  if tier_make $target "$@" || grep -qE '^terraform (plan|apply|import|destroy) ' "$tier_log" \
+    || ! grep -qF "$message" "${tmpdir}/tier.out"; then
+    note "${scenario}: ${target} was not refused; calls: $(cat "$tier_args"); output: $(cat "${tmpdir}/tier.out")"
+    return 1
+  fi
+}
+
+case_another_environments_backend_is_refused() {
+  local other=catvox-tf-state-proj-protected target root
+  write_tier_config false
+  for target in "${tf_targets_without_init[@]}"; do
+    initialize_roots "$other"
+    expect_backend_refused "last init was another environment's" "against state bucket '${other}'" "$target" || return 1
+    if [[ -s "$tier_log" ]]; then note "${target} ran a tool before refusing: $(cat "$tier_log")"; return 1; fi
+    # The other root's backend says nothing about this one.
+    initialize_roots catvox-tf-state-proj
+    root=core
+    if [[ "$target" == posthog-* ]]; then root=posthog; fi
+    rm -rf "${tier_repo}/terraform/${root}/.terraform"
+    expect_backend_refused "never initialized" "Terraform is not initialized here" "$target" || return 1
+  done
+  initialize_roots "$other"
+  for target in "${tf_targets_with_init[@]}"; do
+    expect_backend_refused "init kept the old backend" "against state bucket '${other}'" "$target" \
+      CATVOX_TF_INIT_FLAGS=-backend=false CATVOX_POSTHOG_TF_INIT_FLAGS=-backend=false || return 1
+  done
+  # Control: the same targets run once their own init, or an earlier one, has
+  # switched the root to this environment.
+  for target in "${tf_targets_with_init[@]}" "${tf_targets_without_init[@]}"; do
+    case "$target" in *-ci-* | *-import*) initialize_roots catvox-tf-state-proj ;; *) initialize_roots "$other" ;; esac
+    # shellcheck disable=SC2086 # a target with its own arguments
+    if ! tier_make $target || ! grep -qE '^terraform (plan|apply|import|destroy) ' "$tier_log"; then
+      note "${target} was refused on this environment's backend: $(cat "${tmpdir}/tier.out")"
+      return 1
+    fi
+  done
+}
+
+# The check reads the file Terraform reads, and nothing it cannot read passes.
+case_backend_check_reads_what_terraform_reads() {
+  local dir="${tmpdir}/root" check="${repo_root}/scripts/lib/require-terraform-backend.mjs" content
+  backend_check() { (cd "$dir" && env -u TF_DATA_DIR "$@" node "$check" mine 'make init') > "${tmpdir}/backend.out" 2>&1; }
+  mkdir -p "$dir/.terraform" "$dir/elsewhere"
+  echo '{"backend":{"type":"gcs","config":{"bucket":"mine"}}}' > "$dir/.terraform/terraform.tfstate"
+  echo '{"backend":{"type":"gcs","config":{"bucket":"other"}}}' > "$dir/elsewhere/terraform.tfstate"
+  backend_check || { note "own bucket refused: $(cat "${tmpdir}/backend.out")"; return 1; }
+  backend_check TF_DATA_DIR= || { note "empty TF_DATA_DIR refused: $(cat "${tmpdir}/backend.out")"; return 1; }
+  if backend_check TF_DATA_DIR=elsewhere; then note "TF_DATA_DIR ignored"; return 1; fi
+  for content in '' 'not json' 'null' '{}' '{"backend":{"type":"gcs","config":{}}}' \
+    '{"backend":{"type":"s3","config":{"bucket":"mine"}}}' '{"backend":{"type":"gcs","config":{"bucket":"mine-too"}}}'; do
+    printf '%s' "$content" > "$dir/.terraform/terraform.tfstate"
+    if backend_check; then note "accepted: ${content}"; return 1; fi
+  done
+  if (cd "$dir" && node "$check" "" 'make init') > /dev/null 2>&1; then note "accepted an empty bucket"; return 1; fi
+}
+
+# The mutation gate goes by environment name. The refusals are in
+# expect_tier_refused; this is the run that must still get through.
+case_integration_tests_run_against_their_own_project() {
+  rm -rf "$tier_cache"
+  write_tier_config false
+  if ! tier_make functions-integration || ! grep -qxF "npm env=[tiertest] project=[proj] config=[${tier_cfg}]" "$tier_args"; then
+    note "calls: $(cat "$tier_args"); output: $(cat "${tmpdir}/tier.out")"
+    return 1
+  fi
+}
+
 # With nothing to compare against, a match would prove nothing.
 case_unset_project_is_refused() {
   rm -rf "$tier_cache"
@@ -438,6 +549,9 @@ run_case stale_tier_cache_with_preserved_mtime_is_ignored
 run_case conflicting_tier_is_refused
 run_case tier_of_another_environment_is_refused
 run_case posthog_uses_the_checked_state_bucket
+run_case another_environments_backend_is_refused
+run_case backend_check_reads_what_terraform_reads
+run_case integration_tests_run_against_their_own_project
 run_case unset_project_is_refused
 run_case stale_project_cache_is_refused
 run_case single_root_destroys_need_the_protected_ack
