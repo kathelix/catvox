@@ -372,11 +372,14 @@ reset false; echo "CATVOX_PROJECT_ID = proj-protected" >> "$CFG"; assert_tier_re
 ok "refuses a project, state bucket, or name that is not the one in the xcconfig"
 
 # 13b. The same for the region. The Functions deploy, the last step, would refuse it
-# only after the buckets and Terraform resources were created there.
+# only after the buckets and Terraform resources were created there. That deploy is
+# usually a later run, so a run without it must refuse too.
 assert_region_refused() {  # $1 = expected reason; trailing KEY=val overrides
-  local reason="$1"; shift
-  if run RUN_FUNCTIONS_DEPLOY=1 "$@"; then fail "C13b expected refusal: $reason"; fi
-  assert_refused_before_cloud C13b "$reason"
+  local reason="$1" deploy; shift
+  for deploy in 0 1; do
+    if run RUN_FUNCTIONS_DEPLOY="$deploy" "$@"; then fail "C13b expected refusal (deploy=$deploy): $reason"; fi
+    assert_refused_before_cloud C13b "$reason"
+  done
 }
 reset false; assert_region_refused "CATVOX_FUNCTION_REGION is 'europe-west1' for this run, but 'us-central1'" CATVOX_FUNCTION_REGION=europe-west1
 reset false; sed -i.bak '/^CATVOX_FUNCTION_REGION/d' "$CFG"; assert_region_refused "CATVOX_FUNCTION_REGION is not set in"

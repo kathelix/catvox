@@ -147,8 +147,9 @@ make environment-create
 ```
 
 For environment-specific runs, select the environment at invocation time. Its project ID,
-state bucket, and region come from its xcconfig; targets that act on them refuse any other
-value (`docs/TRD.md` §7.3). For example:
+state bucket, and region come from its xcconfig. Most targets that act on the project or
+state bucket refuse any other value (`docs/TRD.md` §7.3). `functions-deploy` refuses another
+region too, but the Terraform targets do not yet (issue #214). For example:
 
 ```bash
 CATVOX_ENVIRONMENT=dev make functions-integration

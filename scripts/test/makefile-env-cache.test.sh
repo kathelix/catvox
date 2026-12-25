@@ -712,13 +712,14 @@ case_integration_tests_run_against_their_own_project() {
 
 # A deploy also acts on the region: the cleanup policy goes there. The refusals of
 # another project are in expect_tier_refused.
-expect_deploy_region_refused() {  # $1 = scenario; the rest are extra make arguments
-  local scenario="$1"; shift
-  if tier_make functions-deploy "$@" || [[ -s "$tier_log" ]] || ! grep -q 'error: CATVOX_FUNCTION_REGION ' "${tmpdir}/tier.out"; then
+expect_deploy_refused() {  # $1 = scenario, $2 = expected message; the rest are extra make arguments
+  local scenario="$1" message="$2"; shift 2
+  if tier_make functions-deploy "$@" || [[ -s "$tier_log" ]] || ! grep -qF "$message" "${tmpdir}/tier.out"; then
     note "${scenario}: not refused; calls: $(cat "$tier_args"); output: $(cat "${tmpdir}/tier.out")"
     return 1
   fi
 }
+expect_deploy_region_refused() { expect_deploy_refused "$1" 'error: CATVOX_FUNCTION_REGION ' "${@:2}"; }
 
 expect_deploy_to_own_project() {  # $1 = scenario; the rest are extra make arguments
   local scenario="$1" expected; shift
@@ -749,6 +750,25 @@ case_functions_deploy_uses_its_own_project_and_region() {
   rm -rf "$tier_cache"
   write_tier_config false; sed -i.bak '/^CATVOX_FUNCTION_REGION/d' "$tier_cfg"
   expect_deploy_region_refused "no region in the config" CATVOX_FUNCTION_REGION=us-central1 || return 1
+}
+
+# The Firebase CLI loads these files into the deployed functions, whose code prefers a
+# CATVOX_PROJECT_ID from there to the project they run in.
+case_functions_deploy_refuses_env_files() {
+  local dir="${tier_repo}/functions" file rc=0
+  rm -rf "$tier_cache"
+  write_tier_config false
+  mkdir -p "$dir"
+  for file in .env .env.proj; do
+    echo 'CATVOX_PROJECT_ID=proj-protected' > "${dir}/${file}"
+    expect_deploy_refused "$file" "error: functions/${file} exists" || rc=1
+    rm -f "${dir}/${file}"
+  done
+  # Controls: the CLI does not read these on a deploy to this project.
+  touch "${dir}/.env.local" "${dir}/.env.proj-protected"
+  expect_deploy_to_own_project "files the CLI does not read" || rc=1
+  rm -rf "$dir"
+  return "$rc"
 }
 
 # A target that is given the project ID must prove whose it is. The ones listed here
@@ -868,6 +888,7 @@ run_case smoke_refreshes_only_its_own_state
 run_case backend_check_reads_what_terraform_reads
 run_case integration_tests_run_against_their_own_project
 run_case functions_deploy_uses_its_own_project_and_region
+run_case functions_deploy_refuses_env_files
 run_case every_target_given_the_project_checks_it
 run_case unset_project_is_refused
 run_case stale_project_cache_is_refused

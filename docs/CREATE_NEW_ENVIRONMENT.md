@@ -582,8 +582,8 @@ GCP-admin credentials.
 - **Why not CI:** the CI service account has no `workloadIdentityPoolAdmin`
   (see `docs/CI_BOOTSTRAP.md`).
 - **The xcconfig comes first.** `config/environments/$ENV.xcconfig` must already
-  name this environment, its tier, its project ID, and its state bucket (see
-  Automated Creation).
+  name this environment, its tier, its project ID, its state bucket, and its
+  function region (see Automated Creation).
 - **Leave PostHog and Functions off** here; steps 3 and 4 do them.
 - **The run is expected to stop** right after the apply on a brand-new
   environment. The plist export validates the new plist against the xcconfig,
@@ -677,6 +677,8 @@ This is the environment's one and only operator-local deploy.
 - `make functions-deploy` refuses a project ID, state bucket, or region that is not the
   one in `config/environments/$ENV.xcconfig`, before it builds anything. If it does,
   unset the value that an earlier step or another environment left in the shell.
+  It also refuses while `functions/.env` or `functions/.env.<project-id>` exists: the
+  Firebase CLI would load that file into the deployed functions.
 
 ```bash
 CATVOX_ENVIRONMENT="$ENV" make functions-deploy

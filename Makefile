@@ -142,7 +142,7 @@ catvox_require_posthog_backend = $(call catvox_require_tf_backend,terraform/post
 	ios-validate-env-config ios-validate-env-config-structure ios-validate-env-config-drift ios-analytics-guard ios-validate-release-safety \
 	functions-install functions-build functions-test functions-deploy functions-integration functions-ci \
 	backend-build backend-deploy backend-integration \
-	check-environment-tier check-function-region terraform-check-backend terraform-check-env-paths terraform-fmt-check terraform-init terraform-validate terraform-test terraform-plan terraform-ci-plan terraform-apply terraform-ci-apply terraform-import terraform-output-firebase-plist \
+	check-environment-tier check-function-region check-functions-env-files terraform-check-backend terraform-check-env-paths terraform-fmt-check terraform-init terraform-validate terraform-test terraform-plan terraform-ci-plan terraform-apply terraform-ci-apply terraform-import terraform-output-firebase-plist \
 	posthog-terraform-check-backend posthog-terraform-check-env-paths posthog-terraform-fmt-check posthog-terraform-init posthog-terraform-validate posthog-terraform-plan posthog-terraform-ci-plan posthog-terraform-apply posthog-terraform-ci-apply posthog-environment-provision \
 	smoke environment-create configure-github-environment environment-write-config environment-doctor \
 	terraform-destroy posthog-terraform-destroy environment-destroy
@@ -413,7 +413,7 @@ functions-test:
 # The runtime account is fixed here, so that the shell cannot name another project's.
 # firebase-tools 15.15.0 passes none of the CATVOX_* values below on to the functions:
 # they deploy to us-central1, as the catvox-backend-sa of the --project given here.
-functions-deploy: check-environment-tier check-function-region functions-build
+functions-deploy: check-environment-tier check-function-region check-functions-env-files functions-build
 	@firebase functions:artifacts:setpolicy --project "$(CATVOX_PROJECT_ID)" --location "$(CATVOX_FUNCTION_REGION)" --days 7 --non-interactive --force
 	@CATVOX_ENVIRONMENT="$(CATVOX_ENVIRONMENT)" \
 	 CATVOX_PROJECT_ID="$(CATVOX_PROJECT_ID)" \
@@ -464,6 +464,17 @@ check-environment-tier:
 # The same for the region, which the tier does not depend on.
 check-function-region:
 	@source scripts/lib/xcconfig-validate.sh && xcconfig_require_value "$(CATVOX_ENV_CONFIG)" CATVOX_FUNCTION_REGION "$(CATVOX_FUNCTION_REGION)"
+
+# The Firebase CLI loads these files into the deployed functions, where a
+# CATVOX_PROJECT_ID replaces the project they run in. No environment needs one, and
+# git ignores functions/.env, so a leftover does not show.
+check-functions-env-files: check-environment-tier
+	@for file in functions/.env "functions/.env.$(CATVOX_PROJECT_ID)"; do \
+		if [[ -e "$$file" ]]; then \
+			printf 'error: %s exists, and the Firebase CLI would load it into the deployed functions. Move it away and re-run.\n' "$$file" >&2; \
+			exit 1; \
+		fi; \
+	done
 
 # For scripts that read a root's state without going through a target of their own.
 terraform-check-backend: check-environment-tier
