@@ -180,7 +180,9 @@ tier_passed_to_terraform() {  # $1 = xcconfig line, may be empty
   printf '.PHONY: dump-tf-env\ndump-tf-env:\n\t@$(catvox_tf_env_args) bash -c '"'"'printf "tier=[%%s]\\n" "$$TF_VAR_environment_protected"'"'"'\n' > "$dump_mk"
   args=(-f Makefile -f "$dump_mk" "CATVOX_ENV_CONFIG=$config" "CATVOX_ENV_CACHE_DIR=${tmpdir}/tier-cache")
   rm -rf "${tmpdir}/tier-cache"
-  env -u CATVOX_ENVIRONMENT_PROTECTED make "${args[@]}" dump-tf-env 2>/dev/null
+  # Under `make scripts-test` this is a sub-make, which would otherwise print
+  # "Entering directory" lines into the captured output.
+  env -u CATVOX_ENVIRONMENT_PROTECTED make --no-print-directory "${args[@]}" dump-tf-env 2>/dev/null
 }
 
 case_tier_reaches_terraform() {
