@@ -395,6 +395,9 @@ stop, and do not apply. The bucket and prefix are right by then, so an apply wou
 the resources in a misplaced or outdated state. List them with
 `terraform -chdir=terraform/<root> state list`, find out whose they are, and restore or
 reconcile the right state before you retry. The state bucket keeps earlier versions.
+If it reports instead that an output could not be read or is blank, the state does not
+say whose it is. Initialize and apply that root if it was never applied for this
+environment; otherwise check with the same `state list` whose resources it tracks.
 
 Work on two environments at the same time only from separate checkouts. In one checkout,
 an `init` for the second changes the backend under the first. `terraform-apply` and
@@ -636,7 +639,8 @@ the app ID and the key's *ID*, not its value.
    which avoids the trailing-`%` paste trap of `terraform output -raw`. It
    refuses a plist for another Firebase app, such as one left over from the
    environment's previous project; run `make terraform-output-firebase-plist`
-   again in that case.
+   again in that case. It also refuses, in every phase, a key that it fills in and
+   that the xcconfig assigns twice or under a condition: leave one plain line.
 2. With the identity values in place, re-exporting the plist validates.
 
 ```bash

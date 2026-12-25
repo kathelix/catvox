@@ -43,6 +43,8 @@
 #                  because every read uses the backend selected at that moment.
 #   the API key    the plist it comes from must be for the Firebase app in the state.
 #   the hosts      they are looked up in that project, in the xcconfig's region.
+# Each key it writes may have one plain line in the file, or none. With a second or a
+# conditional line, Make and Xcode would read different values.
 #
 # Identity reads are strict (a missing Terraform output or plist fails the run —
 # the precondition is that apply + plist export already happened). Host reads are
@@ -134,6 +136,23 @@ set_xcconfig_value() {
   if [[ "$existed" == "1" ]]; then echo "  updated:   ${key}"; else echo "  added:     ${key} (was absent)"; fi
 }
 
+# Fail if the xcconfig assigns one of the given keys twice, or under a condition
+# (KEY[config=...]): set_xcconfig_value replaces the first plain line only, or adds one.
+require_single_assignments() {
+  local key found failed=0
+  for key in "$@"; do
+    found="$(xcconfig_assignments "$ENV_CONFIG" "$key")"
+    if [[ "$found" == *$'\n'* ]] || grep -qE "^[[:space:]]*${key}[[:space:]]*\[" "$ENV_CONFIG"; then
+      echo "ERROR: ${key} must be assigned once at most, and without a condition, in ${ENV_CONFIG}, found: ${found//$'\n'/ }" >&2
+      failed=1
+    fi
+  done
+  if [[ "$failed" == "1" ]]; then
+    echo "Nothing was written. Leave one plain line for each of these keys, then re-run." >&2
+    exit 1
+  fi
+}
+
 # What to do when a root's state lacks a name or value ($1 = root), or names another
 # environment. Its bucket and prefix are this environment's own by then, so an apply
 # would act on whatever a misplaced state tracks, and overwrite the name that gave it
@@ -148,25 +167,31 @@ advise_foreign_state() {
 }
 
 # Strict read of a Terraform output. `$(...)` already strips the trailing newline,
-# so the value lands clean with no `%` end-of-line marker.
+# so the value lands clean with no `%` end-of-line marker. A blank value is a failed
+# read too: for a state with no outputs at all, `output -raw` prints nothing and exits
+# 0 (Terraform 1.17.3).
 tf_output() {
   local name="$1" val
-  if ! val="$(terraform -chdir="${REPO_ROOT}/terraform/core" output -raw "$name" 2>/dev/null)"; then
-    echo "ERROR: could not read Terraform output '${name}'." >&2
+  val="$(terraform -chdir="${REPO_ROOT}/terraform/core" output -raw "$name" 2>/dev/null)" || val=""
+  val="$(clean_token "$val")"
+  if [[ -z "$val" ]]; then
+    echo "ERROR: could not read Terraform output '${name}', or it is blank." >&2
     advise_unnamed_state core
     return 1
   fi
-  clean_token "$val"
+  printf '%s' "$val"
 }
 
 posthog_tf_output() {
   local name="$1" val
-  if ! val="$(terraform -chdir="${REPO_ROOT}/terraform/posthog" output -raw "$name" 2>/dev/null)"; then
-    echo "ERROR: could not read PostHog Terraform output '${name}'." >&2
+  val="$(terraform -chdir="${REPO_ROOT}/terraform/posthog" output -raw "$name" 2>/dev/null)" || val=""
+  val="$(clean_token "$val")"
+  if [[ -z "$val" ]]; then
+    echo "ERROR: could not read PostHog Terraform output '${name}', or it is blank." >&2
     advise_unnamed_state posthog
     return 1
   fi
-  clean_token "$val"
+  printf '%s' "$val"
 }
 
 # Fail unless the root is initialized for this environment's state bucket and the
@@ -350,8 +375,18 @@ write_hosts() {
   fi
 }
 
-# Everything this run reads from must belong to this environment, checked before
-# any phase writes a value.
+# Everything this run reads from must belong to this environment, and every key it
+# writes must have one line at most, checked before any phase writes a value.
+if [[ "$PHASE" == "identity" || "$PHASE" == "all" ]]; then
+  require_single_assignments CATVOX_GCP_CI_SERVICE_ACCOUNT CATVOX_GCP_WIF_PROVIDER \
+    CATVOX_FIREBASE_APP_ID CATVOX_FIREBASE_API_KEY
+fi
+if [[ "$PHASE" == "hosts" || "$PHASE" == "all" ]]; then
+  require_single_assignments CATVOX_SIGNED_UPLOAD_URL_HOST CATVOX_ANALYSE_VIDEO_HOST
+fi
+if [[ "$PHASE" == "posthog" || "$PHASE" == "all" ]]; then
+  require_single_assignments CATVOX_POSTHOG_PROJECT_ID CATVOX_POSTHOG_PROJECT_TOKEN
+fi
 if [[ "$PHASE" == "identity" || "$PHASE" == "all" ]]; then
   require_tool terraform
   assert_core_backend
