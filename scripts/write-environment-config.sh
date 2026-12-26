@@ -43,8 +43,8 @@
 #                  because every read uses the backend selected at that moment.
 #   the API key    the plist it comes from must be for the Firebase app in the state.
 #   the hosts      they are looked up in that project, in the xcconfig's region.
-# Each key it writes may have one plain line in the file, or none. With a second or a
-# conditional line, Make and Xcode would read different values.
+# Each key it writes may have one plain line in the file, or none, and no line may hold
+# a line break that only Xcode sees. Otherwise Make and Xcode would read different values.
 #
 # Identity reads are strict (a missing Terraform output or plist fails the run —
 # the precondition is that apply + plist export already happened). Host reads are
@@ -95,6 +95,15 @@ if [[ ! -f "$ENV_CONFIG" ]]; then
   exit 1
 fi
 
+# Xcode 27.3 also starts a new line at a carriage return and at U+2028 or U+2029, even
+# inside a comment. Make, the checks, and this script do not, so an assignment behind one
+# is Xcode's alone. A carriage return at the end of a line (CRLF) is fine for all of them.
+if ! odd_line="$(LC_ALL=C awk '{ sub(/\r$/, "") } /\r|\342\200[\250\251]/ { print NR; exit 1 }' "$ENV_CONFIG")"; then
+  echo "ERROR: ${ENV_CONFIG} has a line break that only Xcode sees in line ${odd_line} (a carriage return, U+2028, or U+2029)." >&2
+  echo "Nothing was written. Replace it with a normal line end, or delete it, then re-run." >&2
+  exit 1
+fi
+
 # Whatever the phase, the file must be the one of the environment and project that
 # the values are read from. Prints the reason itself.
 scripts/lib/read-environment-tier.sh "$ENV_CONFIG" "$ENVIRONMENT" "$PROJECT_ID" >/dev/null
@@ -136,14 +145,23 @@ set_xcconfig_value() {
   if [[ "$existed" == "1" ]]; then echo "  updated:   ${key}"; else echo "  added:     ${key} (was absent)"; fi
 }
 
-# Fail if the xcconfig assigns one of the given keys twice, or under a condition
-# (KEY[config=...]): set_xcconfig_value replaces the first plain line only, or adds one.
+# Fail if the xcconfig assigns one of the given keys twice, or on a line that Make does
+# not read: set_xcconfig_value replaces the first plain line only, or adds one. Any line
+# that has the key before its "=" counts, so also KEY[config=...], and a key behind a
+# form feed or vertical tab, which Xcode skips.
 require_single_assignments() {
   local key found failed=0
   for key in "$@"; do
-    found="$(xcconfig_assignments "$ENV_CONFIG" "$key")"
-    if [[ "$found" == *$'\n'* ]] || grep -qE "^[[:space:]]*${key}[[:space:]]*\[" "$ENV_CONFIG"; then
-      echo "ERROR: ${key} must be assigned once at most, and without a condition, in ${ENV_CONFIG}, found: ${found//$'\n'/ }" >&2
+    found="$(LC_ALL=C awk -v key="$key" '
+      { left = $0; sub(/\/\/.*/, "", left); sub(/=.*/, "", left) }
+      left ~ ("(^|[^A-Za-z0-9_])" key "([^A-Za-z0-9_]|$)") {
+        lines++
+        if ($0 !~ ("^[ \t]*" key "[ \t]*=")) odd = 1
+        gsub(/[^ -~]/, "?"); found = found " [" $0 "]"
+      }
+      END { if (lines > 1 || odd) print found }' "$ENV_CONFIG")"
+    if [[ -n "$found" ]]; then
+      echo "ERROR: ${key} must be assigned once at most, on a plain 'KEY = value' line, in ${ENV_CONFIG}, found:${found}" >&2
       failed=1
     fi
   done
@@ -156,10 +174,14 @@ require_single_assignments() {
 # What to do when a root's state lacks a name or value ($1 = root), or names another
 # environment. Its bucket and prefix are this environment's own by then, so an apply
 # would act on whatever a misplaced state tracks, and overwrite the name that gave it
-# away. Advise one only for a root that was never applied.
+# away. A state without a name can track resources before the first apply too, because
+# they are imported before it. So the check of what it tracks comes before any apply.
 advise_unnamed_state() {
-  echo "If terraform/$1 was never applied for ${ENVIRONMENT}, initialize and apply it first." >&2
-  echo "If its state already tracks resources ('terraform -chdir=terraform/$1 state list'), check that they are ${ENVIRONMENT}'s before any apply." >&2
+  local project="project ${PROJECT_ID}"
+  if [[ "$1" == posthog ]]; then project="PostHog project"; fi
+  echo "Do not apply yet. First list what its state tracks: 'terraform -chdir=terraform/$1 state list'." >&2
+  echo "- It lists resources (an import adds them before the first apply): check with 'state show <address>' that each one is in ${ENVIRONMENT}'s ${project}. Stop if one is not, or if you cannot tell. If all are, apply terraform/$1." >&2
+  echo "- It lists nothing, or finds no state file: apply terraform/$1 if it was never applied for ${ENVIRONMENT}. If it was, its state is missing: restore it first." >&2
 }
 advise_foreign_state() {
   echo "Stop, and do not apply: the state bucket and prefix are ${ENVIRONMENT}'s, so an apply would act on the resources in this misplaced or outdated state." >&2
