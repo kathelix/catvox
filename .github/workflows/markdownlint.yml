@@ -45,7 +45,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       # Size limits, symlinks, roles and links of the AI instructions (ADR-0033).
       # Not part of `make scripts-test`, so this workflow is what runs them.
