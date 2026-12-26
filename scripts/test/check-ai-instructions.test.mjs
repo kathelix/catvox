@@ -158,7 +158,7 @@ test('text that only looks like a link does not count as one', (t) => {
   const lookalikes = [
     link.slice(1),
     `\\${link}`,
-    link.replace(']', '\\]'),
+    '[iOS\\](docs/ai-instructions/ios.md#build-and-test)',
     `!${link}`,
     `\`${link}\``,
     `<!-- ${link} -->`,
