@@ -185,6 +185,7 @@ Open the topic file before you work in its area.
 - Test deploy and destroy targets only with stand-ins that fail closed (PR #212).
 - Never pipe into `grep -q` under `pipefail` (PR #187).
 - When you remove a check, add its replacement in the same change (PR #140).
+- A small parser lists what it accepts and refuses the rest. Compare it with a real parser on random input (PR #245).
 
 ### CI: [`ci.md`](docs/ai-instructions/ci.md)
 

@@ -58,7 +58,7 @@ Detail behind the script and guard rules in [`AI_INSTRUCTIONS.md`](../../AI_INST
 
 ## Parsing
 
-- Parse YAML, plist, xcconfig and tfvars by structure, never by the first matching line. A small reader must refuse every form it doesn't handle (PR #168). `parseProjectYaml` in `scripts/validate-release-safety.mjs` is an example. Scripts here use only Node built-ins.
+- Parse YAML, plist, xcconfig and tfvars by structure, never by the first matching line. A small reader must refuse every form it doesn't handle (PR #168). Write down what it accepts, not what it refuses: a list of bad forms is never complete. Then compare it with a real parser on random input. In PR #245 that found five gaps in minutes, after two review rounds had each found others. `parseProjectYaml` in `scripts/validate-release-safety.mjs` is an example. Scripts here use only Node built-ins.
 - Read a `project.pbxproj` with `plutil -convert json -o - <file> | jq`, and walk the `XCBuildConfiguration` objects. A grep counts commented settings and misses quoted keys (PR #186).
 - When two readers must agree, run the real readers on odd input. Xcode also starts a new line at a carriage return, U+2028 or U+2029, even in a comment, which Make and awk don't (PR #216). `xcodebuild -xcconfig <file> 'PROBE=$(KEY)' -showBuildSettings` shows which value wins.
 
