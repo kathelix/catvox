@@ -152,7 +152,7 @@ Pick explicit values before running the script:
 | `ALERT_EMAIL` | alert recipient | Required when the ignored tfvars file does not exist. If it exists, a supplied `ALERT_EMAIL` or `APP_CHECK_DEBUG_TOKEN` must match it. Otherwise unset the variable, or edit or delete the file. The file must stay in the plain one-line form, with no block comments and no repeated keys. |
 | `RUN_TERRAFORM_APPLY` | `0` or `1` | Yes. Set to `1` to apply Terraform; `0` runs only the safe preview phases. |
 | `RUN_POSTHOG_TERRAFORM_APPLY` | `0` or `1` | Yes. Set to `1` to provision the environment's PostHog project/dashboard and write PostHog values into xcconfig. |
-| `RUN_FUNCTIONS_DEPLOY` | `0` or `1` | Yes. Set to `1` to deploy Cloud Functions; `0` skips the deploy. |
+| `RUN_FUNCTIONS_DEPLOY` | `0` or `1` | Yes. Set to `1` to deploy Cloud Functions; `0` skips the deploy. `1` is refused while `functions/.env` or `functions/.env.<project-id>` exists. |
 | `POSTHOG_API_KEY` | PostHog personal API key | Optional. If omitted and `RUN_POSTHOG_TERRAFORM_APPLY=1`, the provisioning script prompts silently. |
 | `GITHUB_ENVIRONMENT_REVIEWERS` | `IvanBoyko` | Required for protected environments when PostHog provisioning configures the GitHub Environment before storing `POSTHOG_API_KEY`. |
 
@@ -675,13 +675,26 @@ This is the environment's one and only operator-local deploy.
   Never pass `--force` to `firebase deploy`: there it also deletes deployed
   functions that are missing from the source.
 - `make functions-deploy` refuses a project ID, state bucket, or region that is not the
-  one in `config/environments/$ENV.xcconfig`, before it builds anything. If it does,
-  unset the value that an earlier step or another environment left in the shell.
-  It also refuses while `functions/.env` or `functions/.env.<project-id>` exists: the
-  Firebase CLI would load that file into the deployed functions.
+  one in `config/environments/$ENV.xcconfig`, before it builds anything. The refusal does
+  not say which side is wrong, so do not clear the shell's value yet: if the xcconfig
+  still names the environment's previous project, the next run would deploy there.
+  1. Compare both values with what step 1 created: the project `$PROJECT_ID` and its
+     buckets. The state bucket is `catvox-tf-state-<project-id>`, and the name of the
+     `gcf-v2-sources-` bucket ends in the region.
+
+     ```bash
+     gcloud storage buckets list --project "$PROJECT_ID" --format='value(name)'
+     ```
+
+  2. Correct the side that is wrong: fix the xcconfig, or `unset` the value in the shell.
+- **Keep `CATVOX_PROJECT_ID` in the deploy command below.** It is what makes the deploy
+  refuse an xcconfig that still names another project.
+- `make functions-deploy` also refuses while `functions/.env` or
+  `functions/.env.<project-id>` exists: the Firebase CLI would load that file into the
+  deployed functions. Move it out of `functions/`.
 
 ```bash
-CATVOX_ENVIRONMENT="$ENV" make functions-deploy
+CATVOX_ENVIRONMENT="$ENV" CATVOX_PROJECT_ID="$PROJECT_ID" make functions-deploy
 CATVOX_ENVIRONMENT="$ENV" make environment-write-config PHASE=hosts
 CATVOX_ENVIRONMENT="$ENV" make ios-validate-release-safety   # no placeholder left
 git add "CatVox/Resources/Firebase/GoogleService-Info-$ENV.plist" "config/environments/$ENV.xcconfig"

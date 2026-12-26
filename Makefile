@@ -465,16 +465,9 @@ check-environment-tier:
 check-function-region:
 	@source scripts/lib/xcconfig-validate.sh && xcconfig_require_value "$(CATVOX_ENV_CONFIG)" CATVOX_FUNCTION_REGION "$(CATVOX_FUNCTION_REGION)"
 
-# The Firebase CLI loads these files into the deployed functions, where a
-# CATVOX_PROJECT_ID replaces the project they run in. No environment needs one, and
-# git ignores functions/.env, so a leftover does not show.
+# The Firebase CLI would load these files into the deployed functions.
 check-functions-env-files: check-environment-tier
-	@for file in functions/.env "functions/.env.$(CATVOX_PROJECT_ID)"; do \
-		if [[ -e "$$file" ]]; then \
-			printf 'error: %s exists, and the Firebase CLI would load it into the deployed functions. Move it away and re-run.\n' "$$file" >&2; \
-			exit 1; \
-		fi; \
-	done
+	@scripts/lib/check-functions-env-files.sh "$(CATVOX_PROJECT_ID)"
 
 # For scripts that read a root's state without going through a target of their own.
 terraform-check-backend: check-environment-tier

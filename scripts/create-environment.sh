@@ -30,6 +30,8 @@
 #   - that xcconfig must name the CATVOX_FUNCTION_REGION of this run too. The
 #     Functions deploy, the last step, refuses any other, and by then the buckets
 #     would already be in it;
+#   - with RUN_FUNCTIONS_DEPLOY=1, no functions/.env or functions/.env.<project-id>
+#     may exist, for the same reason: the deploy refuses them;
 #   - an existing terraform/core/env/<env>.tfvars is kept as-is, so a supplied
 #     ALERT_EMAIL or APP_CHECK_DEBUG_TOKEN that differs from it is refused
 #     rather than silently ignored; the file must be in the plain one-line form
@@ -394,6 +396,11 @@ TIER_PROTECTED="$("${SCRIPT_DIR}/lib/read-environment-tier.sh" "${ENV_CONFIG}" "
 # shellcheck source=scripts/lib/xcconfig-validate.sh
 . "${SCRIPT_DIR}/lib/xcconfig-validate.sh"
 xcconfig_require_value "${ENV_CONFIG}" CATVOX_FUNCTION_REGION "${REGION}"
+
+# The dotenv files that the Functions deploy refuses.
+if [[ "${RUN_FUNCTIONS_DEPLOY}" == "1" ]]; then
+  "${SCRIPT_DIR}/lib/check-functions-env-files.sh" "${PROJECT_ID}"
+fi
 
 # App Check debug token and the private tfvars values.
 if [[ -n "${APP_CHECK_DEBUG_TOKEN}" ]]; then
