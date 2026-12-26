@@ -69,7 +69,7 @@ Each ADR should usually contain:
 | 0020 | Bind PostHog Projects 1:1 to CatVox Environments | Accepted |
 | 0021 | Store Non-Secret Environment Values in xcconfig | Accepted (updated by ADR-0022) |
 | 0022 | Use CATVOX_PROJECT_ID as Canonical Project ID | Accepted |
-| 0023 | Adopt Hybrid Agent Review Loop | Accepted |
+| 0023 | Adopt Hybrid Agent Review Loop | Accepted (updated by ADR-0033) |
 | 0024 | Scope CI WIF Trust to GitHub Environment and Branch Ref | Accepted |
 | 0025 | Enforce App Check on Cloud Firestore per Environment | Accepted |
 | 0026 | Classify Environments by Security Tier in Config | Accepted |
@@ -78,6 +78,7 @@ Each ADR should usually contain:
 | 0029 | Host CatVox in a Kathelix Ltd Google Cloud Organization Folder | Accepted |
 | 0030 | Deploy a New Environment Operator-Locally Before Its Config Lands | Accepted |
 | 0032 | Analyse Clips with Gemini 3.8 Flash on the US Multi-Region | Accepted |
+| 0033 | Keep AI Instructions in One Size-Limited File | Accepted |
 
 ## Workflow
 

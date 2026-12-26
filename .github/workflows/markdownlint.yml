@@ -5,22 +5,28 @@ on:
     branches: [main]
     paths:
       - 'README.md'
-      - '.antigravityrules'
+      - 'AI_INSTRUCTIONS.md'
       - 'AGENTS.md'
       - 'CLAUDE.md'
+      - '.codex/AGENTS.md'
       - 'docs/**'
       - 'terraform/README.md'
+      - 'scripts/check-ai-instructions.mjs'
+      - 'scripts/test/check-ai-instructions.test.mjs'
       - '.markdownlint.jsonc'
       - '.github/workflows/markdownlint.yml'
   pull_request:
     branches: [main]
     paths:
       - 'README.md'
-      - '.antigravityrules'
+      - 'AI_INSTRUCTIONS.md'
       - 'AGENTS.md'
       - 'CLAUDE.md'
+      - '.codex/AGENTS.md'
       - 'docs/**'
       - 'terraform/README.md'
+      - 'scripts/check-ai-instructions.mjs'
+      - 'scripts/test/check-ai-instructions.test.mjs'
       - '.markdownlint.jsonc'
       - '.github/workflows/markdownlint.yml'
   workflow_dispatch:
@@ -41,14 +47,20 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6
 
+      # Size limits, symlinks, roles and links of the AI instructions (ADR-0033).
+      # Not part of `make scripts-test`, so this workflow is what runs them.
+      - name: Check the AI instructions
+        run: |
+          node scripts/check-ai-instructions.mjs
+          node --test scripts/test/check-ai-instructions.test.mjs
+
       - name: Run markdownlint
         uses: DavidAnson/markdownlint-cli2-action@v25
         with:
           config: '.markdownlint.jsonc'
           globs: |
             README.md
-            .antigravityrules
-            AGENTS.md
-            CLAUDE.md
+            AI_INSTRUCTIONS.md
+            .codex/AGENTS.md
             docs/**/*.md
             terraform/README.md
