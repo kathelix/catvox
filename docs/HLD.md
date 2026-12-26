@@ -44,6 +44,7 @@ The MVP also supports on-demand creation of a funny shareable result video deriv
 ## 3. Core Strategic Priorities
 * **Resilient Infrastructure:** The system is built on Google Cloud Platform (GCP) using a "Phoenix" architecture - reproducible, secure, and tool-driven.
 * **User Experience:** Focus on "Glassmorphism" design, minimalist interactions, and high-performance video processing.
+* **Safe for Children:** Many of CatVox's users may be children, whatever minimum age the app launches with. It therefore protects every user as it would a child: the most private settings by default, the least data that the feature needs, and results that suit all ages.
 * **Memorable History:** The product should preserve emotionally valuable cat moments as durable, revisit-able memories rather than disposable one-time AI responses.
 * **Monetization:** A freemium model with server-enforced daily usage limits and a StoreKit 2-based Pro tier for unlimited use.
 
@@ -66,7 +67,7 @@ The MVP also supports on-demand creation of a funny shareable result video deriv
 * **Backend Pattern:** Firebase Cloud Functions (2nd Gen) act as the backend proxy between the iOS client and privileged GCP services.
 * **Prompt Management:** The AI system prompt is maintained as a versioned markdown document in the repository and treated as part of the deployable backend behavior.
 * **Identity Separation:** Runtime cloud execution and automated infrastructure delivery use separate service accounts to reduce blast radius and keep privileged automation isolated from application runtime.
-* **Product Analytics:** MVP product analytics use PostHog to measure scan-funnel health, Photos-import validation, quota pressure, share/export behavior, and upgrade intent. Analytics use the same anonymous per-install UUID as quota enforcement and must not include raw video, AI-generated cat thoughts, file paths, or Photos asset identifiers. PostHog projects map 1:1 to CatVox environments — each environment uses its own PostHog project bound to the matching app build and backend, with `app_environment` retained as defense-in-depth metadata. See ADR-0011, ADR-0019, and ADR-0020.
+* **Product Analytics:** MVP product analytics use PostHog to measure scan-funnel health, Photos-import validation, quota pressure, share/export behavior, and upgrade intent. Analytics use the same anonymous per-install UUID as quota enforcement and must not include raw video, AI-generated cat thoughts, file paths, Photos asset identifiers, or the user's location, not even an approximate one estimated from the IP address. PostHog projects map 1:1 to CatVox environments — each environment uses its own PostHog project bound to the matching app build and backend, with `app_environment` retained as defense-in-depth metadata. See ADR-0011, ADR-0019, and ADR-0020.
 
 ## 5. Trust Boundary
 * The iOS client never calls Vertex AI directly.
