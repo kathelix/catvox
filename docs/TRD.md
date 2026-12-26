@@ -251,7 +251,7 @@ percentage. See ADR-0010 and ADR-0012.
     * `roles/iam.serviceAccountAdmin` — set IAM policies on individual service accounts (`google_service_account_iam_member` resources); intentionally excluded from `roles/editor`.
     * `roles/secretmanager.secretAccessor` — read secret versions during `terraform plan/apply`; intentionally excluded from `roles/editor`.
     * `roles/storage.objectAdmin` (state bucket only) — read/write Terraform state. Managed by Terraform (`google_storage_bucket_iam_member.ci_sa_state_bucket_admin`); the project root owns the bucket itself (§6.1).
-* **Functions build identity:** Cloud Functions builds run as the Compute Engine default service account. `terraform/core` grants it read and write access to the Functions source bucket (`gcf-v2-sources-<project-number>-<region>`) through a project-level role with an IAM condition on that bucket's name. Cloud Functions creates and configures the bucket; Terraform and the scripts must not create it. See ADR-0034.
+* **Functions build identity:** Cloud Functions builds run as the Compute Engine default service account. `terraform/core` grants it access to the Functions source bucket (`gcf-v2-sources-<project-number>-<region>`) through a project-level role with an IAM condition on that bucket's name. Cloud Functions creates and configures the bucket; Terraform and the scripts must not create it. See ADR-0034.
 * **Operator access:** Creating an environment's project needs `roles/resourcemanager.projectCreator` on the CatVox folder and `roles/billing.user` on the billing account. Only the operator has them. `catvox-ci-sa` must not hold any role on the folder, the organization or the billing account.
 
 ### 6.4 Data Lifecycle & Persistence
