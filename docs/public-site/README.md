@@ -25,7 +25,7 @@ Each open item in the drafts is marked `[PLACEHOLDER Qn: …]` or `[PLACEHOLDER 
 - [ ] PostHog is set up as decided for Q5:
   - IP-based location (GeoIP) stays on, so the App Privacy answers and `CatVox/PrivacyInfo.xcprivacy` declare Coarse Location for analytics (see `docs/app-store-privacy.md`);
   - "Discard client IP data" is on in the live PostHog project (`posthog_project_settings.anonymize_ips`, which needs PostHog provider 1.0.20 or later), so PostHog keeps the location but not the raw IP address.
-- [ ] Gemini still runs in a US location after the model upgrade (Q13, plan item P11).
+- [ ] The protected environment runs a backend that analyses clips on the `us` multi-region (Q13, settled by [ADR-0032](../adr/0032-analyse-clips-with-gemini-3-8-flash.md)), with no `CATVOX_VERTEX_LOCATION` override. Google's `global` endpoint can process a clip anywhere, which would make the policy wrong.
 - [ ] The App Store age rating matches the policy's minimum age (Q9).
 - [ ] Service-provider terms are in place and recorded (audit H5). Google's Cloud Data Processing Addendum applies automatically; PostHog's DPA does not, so it has to be generated and countersigned in the PostHog app.
 - [ ] The facts are re-checked against the code, Terraform and vendor settings that ship, using the table below.
@@ -40,7 +40,7 @@ Each fact in the policy comes from a file or setting below. Changing one means c
 | What is uploaded, the 10-second and 100 MB limits | `CatVox/Services/GCPService.swift`, `CatVox/Services/ImportedVideoService.swift`, `CatVox/Services/CameraService.swift` |
 | Clips deleted once a day old, and how long deleted clips stay recoverable | `terraform/core/main.tf` (`raw_videos` lifecycle rule; soft-delete policy) |
 | Gemini caching | The Vertex AI cache setting of the protected project (an API setting, not in Terraform today) |
-| Processing in the United States | `config/environments/*.xcconfig` (`CATVOX_FUNCTION_REGION`, `CATVOX_FIRESTORE_LOCATION`) and `functions/src/config.ts` (`vertexLocation`, overridable with `CATVOX_VERTEX_LOCATION`) |
+| Processing in the United States | `config/environments/*.xcconfig` (`CATVOX_FUNCTION_REGION`, `CATVOX_FIRESTORE_LOCATION`) and `functions/src/config.ts` (`vertexLocation`: the `us` multi-region by default, overridable with `CATVOX_VERTEX_LOCATION`; ADR-0032) |
 | Usage record contents, five scans a day, failed scans not counted | `functions/src/usageGuard.ts`, `functions/src/analyse.ts` |
 | Server log contents | `functions/src/analyse.ts`, `functions/src/appCheck.ts`, `functions/src/usageGuard.ts` (logger calls) |
 | Install ID | `CatVox/Services/UserIdentityStore.swift` |
