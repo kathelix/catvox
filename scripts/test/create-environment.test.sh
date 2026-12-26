@@ -14,12 +14,13 @@
 # first (the project lookup, an existing project's state and parent, billing
 # enabled), before the first mutation after it. Positive controls prove valid
 # inputs still run end to end, so no refusal passes for an unrelated reason.
-# Every run gets a private TMPDIR that must be empty when the run ends.
+# Every run gets a private TMPDIR that must be empty when the run ends. The scripts run
+# from a copy, so that a case can put files next to them and a developer's own ignored
+# files cannot change a result.
 
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-SCRIPT="${REPO_ROOT}/scripts/create-environment.sh"
 
 pass=0
 fail() { echo "FAIL: $*" >&2; exit 1; }
@@ -28,7 +29,10 @@ ok() { echo "ok - $*"; pass=$((pass + 1)); }
 SANDBOX="$(mktemp -d)"
 trap 'rm -rf "$SANDBOX"' EXIT
 BIN="$SANDBOX/bin"
-mkdir -p "$BIN"
+REPO="$SANDBOX/repo"
+SCRIPT="$REPO/scripts/create-environment.sh"
+mkdir -p "$BIN" "$REPO/functions"
+cp -R "$REPO_ROOT/scripts" "$REPO/" || fail "could not copy the scripts"
 CALLS="$SANDBOX/calls"      # one line per mocked CLI invocation
 CREATED="$SANDBOX/created"  # project ids the gcloud mock has "created"
 CFG="$SANDBOX/sbx.xcconfig"
@@ -168,7 +172,8 @@ chmod +x "$BIN/gcloud" "$BIN/firebase" "$BIN/terraform" "$BIN/node" "$BIN/make"
 # ("absent" omits the key) and no tfvars file.
 reset() {
   {
-    printf '%s\n' "CATVOX_ENVIRONMENT = sbx" "CATVOX_PROJECT_ID = proj" "CATVOX_TF_STATE_BUCKET = catvox-tf-state-proj"
+    printf '%s\n' "CATVOX_ENVIRONMENT = sbx" "CATVOX_PROJECT_ID = proj" "CATVOX_TF_STATE_BUCKET = catvox-tf-state-proj" \
+      "CATVOX_FUNCTION_REGION = us-central1"
     if [[ "$1" != "absent" ]]; then echo "CATVOX_ENVIRONMENT_PROTECTED = $1"; fi
   } > "$CFG"
   rm -rf "$(dirname "$TFVARS")"
@@ -369,6 +374,43 @@ reset false; sed -i.bak '/^CATVOX_PROJECT_ID/d' "$CFG"; assert_tier_refused "CAT
 reset false; sed -i.bak 's/^CATVOX_PROJECT_ID = .*/CATVOX_PROJECT_ID = <project-id>/' "$CFG"; assert_tier_refused "CATVOX_PROJECT_ID is not set in"
 reset false; echo "CATVOX_PROJECT_ID = proj-protected" >> "$CFG"; assert_tier_refused "CATVOX_PROJECT_ID must be assigned exactly once"
 ok "refuses a project, state bucket, or name that is not the one in the xcconfig"
+
+# 13b. The same for the region. The Functions deploy, the last step, would refuse it
+# only after the buckets and Terraform resources were created there. That deploy is
+# usually a later run, so a run without it must refuse too.
+assert_region_refused() {  # $1 = expected reason; trailing KEY=val overrides
+  local reason="$1" deploy; shift
+  for deploy in 0 1; do
+    if run RUN_FUNCTIONS_DEPLOY="$deploy" "$@"; then fail "C13b expected refusal (deploy=$deploy): $reason"; fi
+    assert_refused_before_cloud C13b "$reason"
+  done
+}
+reset false; assert_region_refused "CATVOX_FUNCTION_REGION is 'europe-west1' for this run, but 'us-central1'" CATVOX_FUNCTION_REGION=europe-west1
+reset false; sed -i.bak '/^CATVOX_FUNCTION_REGION/d' "$CFG"; assert_region_refused "CATVOX_FUNCTION_REGION is not set in"
+reset false; echo "CATVOX_FUNCTION_REGION = europe-west1" >> "$CFG"; assert_region_refused "CATVOX_FUNCTION_REGION must be assigned exactly once"
+reset false
+run RUN_FUNCTIONS_DEPLOY=1 || fail "C13b the xcconfig's region should proceed: $(cat "$OUT")"
+called "make functions-deploy CATVOX_ENVIRONMENT=sbx CATVOX_PROJECT_ID=proj" || fail "C13b should deploy: $(cat "$CALLS")"
+ok "refuses a region that is not the one in the xcconfig, before any cloud call"
+
+# 13c. A dotenv file that the deploy would refuse -> refuse before anything is created,
+# but only on a run that deploys.
+for file in .env .env.proj; do
+  reset false
+  echo 'CATVOX_PROJECT_ID=proj-protected' > "$REPO/functions/$file"
+  if run RUN_FUNCTIONS_DEPLOY=1; then fail "C13c expected refusal of functions/$file"; fi
+  assert_refused_before_cloud C13c "error: functions/$file exists"
+  run RUN_FUNCTIONS_DEPLOY=0 || fail "C13c functions/$file should not stop a run that does not deploy: $(cat "$OUT")"
+  not_called "make functions-deploy" || fail "C13c must not deploy: $(cat "$CALLS")"
+  rm -f "$REPO/functions/$file"
+done
+# The Firebase CLI does not read another project's file.
+reset false
+touch "$REPO/functions/.env.proj-protected"
+run RUN_FUNCTIONS_DEPLOY=1 || fail "C13c another project's file should proceed: $(cat "$OUT")"
+called "make functions-deploy" || fail "C13c should deploy: $(cat "$CALLS")"
+rm -f "$REPO/functions/.env.proj-protected"
+ok "refuses a dotenv file that the Functions deploy would load, before any cloud call"
 
 # 14. Protected environment whose existing tfvars already holds a token (none
 # supplied) -> refuse: the Makefile would apply that file.

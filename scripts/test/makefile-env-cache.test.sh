@@ -183,19 +183,20 @@ tier_args="${tmpdir}/tier-args.log"   # the same calls with all their arguments
 tier_cfg="${tmpdir}/tier.xcconfig"
 tier_cache="${tmpdir}/tier-cache"
 mkdir -p "$tier_bin"
-for tool in terraform gcloud gh npm; do
+for tool in terraform gcloud gh npm firebase; do
   printf '#!/usr/bin/env bash\necho "%s $1 tier=[${TF_VAR_environment_protected-unset}]" >> "%s"\necho "%s $*" >> "%s"\n' \
     "$tool" "$tier_log" "$tool" "$tier_args" > "${tier_bin}/${tool}"
   chmod +x "${tier_bin}/${tool}"
 done
 echo 'echo "npm env=[$CATVOX_ENVIRONMENT] project=[$CATVOX_PROJECT_ID] config=[$CATVOX_ENV_CONFIG]" >> "'"$tier_args"'"' >> "${tier_bin}/npm"
+echo 'echo "firebase region=[$CATVOX_FUNCTION_REGION] account=[$CATVOX_BACKEND_SERVICE_ACCOUNT]" >> "'"$tier_args"'"' >> "${tier_bin}/firebase"
 
 # `terraform init` records its backend, and -backend=false keeps the recorded one,
 # as Terraform 1.17.3 does. So these recipes run in a copy of the repository, not
 # in the roots a developer has initialized, nor in a data directory they exported.
 # TIER_INIT_DURING_PLAN=<bucket> is an `init` for another environment, run in the
 # same checkout while the plan is still going.
-unset TF_DATA_DIR TF_CLI_ARGS_init CATVOX_TF_STATE_PREFIX CATVOX_POSTHOG_TF_STATE_PREFIX
+unset TF_DATA_DIR TF_CLI_ARGS_init CATVOX_TF_STATE_PREFIX CATVOX_POSTHOG_TF_STATE_PREFIX CATVOX_FUNCTION_REGION
 cat >> "${tier_bin}/terraform" <<'EOS'
 if [[ "$1" == -chdir=* ]]; then cd "${1#-chdir=}" || exit 1; shift; fi
 record="${TF_DATA_DIR:-.terraform}/terraform.tfstate"
@@ -271,7 +272,7 @@ expect_tier_refused() {  # $1 = scenario; the rest are extra make arguments
     "posthog-terraform-destroy CONFIRM=destroy" "environment-destroy CONFIRM=destroy" \
     terraform-check-backend posthog-terraform-check-backend \
     terraform-output-firebase-plist ios-validate-env-config-drift \
-    configure-github-environment functions-integration; do
+    configure-github-environment functions-integration functions-deploy ios-validate-env-config; do
     # shellcheck disable=SC2086 # a target with its own arguments
     if tier_make $target "$@"; then
       note "${scenario}: ${target} was not refused; calls: $(cat "$tier_log")"
@@ -709,6 +710,87 @@ case_integration_tests_run_against_their_own_project() {
   fi
 }
 
+# A deploy also acts on the region: the cleanup policy goes there. The refusals of
+# another project are in expect_tier_refused.
+expect_deploy_refused() {  # $1 = scenario, $2 = expected message; the rest are extra make arguments
+  local scenario="$1" message="$2"; shift 2
+  if tier_make functions-deploy "$@" || [[ -s "$tier_log" ]] || ! grep -qF "$message" "${tmpdir}/tier.out"; then
+    note "${scenario}: not refused; calls: $(cat "$tier_args"); output: $(cat "${tmpdir}/tier.out")"
+    return 1
+  fi
+}
+expect_deploy_region_refused() { expect_deploy_refused "$1" 'error: CATVOX_FUNCTION_REGION ' "${@:2}"; }
+
+expect_deploy_to_own_project() {  # $1 = scenario; the rest are extra make arguments
+  local scenario="$1" expected; shift
+  expected='firebase functions:artifacts:setpolicy --project proj --location us-central1 --days 7 --non-interactive --force
+firebase deploy --only functions --project proj
+firebase region=[us-central1] account=[catvox-backend-sa@proj.iam.gserviceaccount.com]'
+  if ! tier_make functions-deploy "$@" || [[ "$(head -n 1 "$tier_args")" != "npm --prefix functions run build" ]] \
+    || [[ "$(grep '^firebase ' "$tier_args" | sed '2d')" != "$expected" ]]; then
+    note "${scenario}: calls: $(cat "$tier_args"); output: $(cat "${tmpdir}/tier.out")"
+    return 1
+  fi
+}
+
+case_functions_deploy_uses_its_own_project_and_region() {
+  local other=catvox-backend-sa@proj-protected.iam.gserviceaccount.com
+  rm -rf "$tier_cache"
+  write_tier_config false
+  expect_deploy_to_own_project "nothing overridden" || return 1
+  expect_deploy_to_own_project "same values on the command line" CATVOX_PROJECT_ID=proj CATVOX_FUNCTION_REGION=us-central1 || return 1
+  # The functions must never run as another project's account.
+  expect_deploy_to_own_project "account on the command line" "CATVOX_BACKEND_SERVICE_ACCOUNT=$other" || return 1
+  CATVOX_BACKEND_SERVICE_ACCOUNT="$other" expect_deploy_to_own_project "account in the shell" || return 1
+  expect_deploy_region_refused "region on the command line" CATVOX_FUNCTION_REGION=europe-west1 || return 1
+  CATVOX_FUNCTION_REGION=europe-west1 expect_deploy_region_refused "region in the shell" || return 1
+  CATVOX_FUNCTION_REGION="" expect_deploy_region_refused "blank region in the shell" || return 1
+  echo 'CATVOX_FUNCTION_REGION = europe-west1' >> "$tier_cfg"
+  expect_deploy_region_refused "two regions" || return 1
+  rm -rf "$tier_cache"
+  write_tier_config false; sed -i.bak '/^CATVOX_FUNCTION_REGION/d' "$tier_cfg"
+  expect_deploy_region_refused "no region in the config" CATVOX_FUNCTION_REGION=us-central1 || return 1
+}
+
+# The Firebase CLI loads these files into the deployed functions, whose code prefers a
+# CATVOX_PROJECT_ID from there to the project they run in.
+case_functions_deploy_refuses_env_files() {
+  local dir="${tier_repo}/functions" file rc=0
+  rm -rf "$tier_cache"
+  write_tier_config false
+  mkdir -p "$dir"
+  for file in .env .env.proj; do
+    echo 'CATVOX_PROJECT_ID=proj-protected' > "${dir}/${file}"
+    expect_deploy_refused "$file" "error: functions/${file} exists" || rc=1
+    rm -f "${dir}/${file}"
+  done
+  # Controls: the CLI does not read these on a deploy to this project.
+  touch "${dir}/.env.local" "${dir}/.env.proj-protected"
+  expect_deploy_to_own_project "files the CLI does not read" || rc=1
+  rm -rf "$dir"
+  return "$rc"
+}
+
+# A target that is given the project ID must prove whose it is. The ones listed here
+# hand it to a script. Each script makes the same check itself, except the doctor,
+# which only reads.
+case_every_target_given_the_project_checks_it() {
+  local unchecked
+  unchecked="$(awk '
+    function report() { if (given && !checked) print target }
+    /^[A-Za-z0-9_.-]+:([^=]|$)/ {
+      report(); target = $1; sub(/:.*/, "", target); given = 0; checked = /[ \t]check-environment-tier([ \t]|$)/
+    }
+    /^\t.*\$\((CATVOX_PROJECT_ID|catvox_tf_env_args)\)/ { given = 1 }
+    /^\t\$\(call catvox_require_destroy_ack,/ { checked = 1 }
+    END { report() }
+  ' Makefile | sort | tr '\n' ' ')"
+  if [[ "$unchecked" != "environment-create environment-destroy environment-doctor environment-write-config posthog-environment-provision " ]]; then
+    note "targets given the project ID without a check: ${unchecked}"
+    return 1
+  fi
+}
+
 # With nothing to compare against, a match would prove nothing.
 case_unset_project_is_refused() {
   rm -rf "$tier_cache"
@@ -805,6 +887,9 @@ run_case state_readers_need_this_environments_backend
 run_case smoke_refreshes_only_its_own_state
 run_case backend_check_reads_what_terraform_reads
 run_case integration_tests_run_against_their_own_project
+run_case functions_deploy_uses_its_own_project_and_region
+run_case functions_deploy_refuses_env_files
+run_case every_target_given_the_project_checks_it
 run_case unset_project_is_refused
 run_case stale_project_cache_is_refused
 run_case single_root_destroys_need_the_protected_ack

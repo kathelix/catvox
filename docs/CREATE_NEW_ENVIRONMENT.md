@@ -152,7 +152,7 @@ Pick explicit values before running the script:
 | `ALERT_EMAIL` | alert recipient | Required when the ignored tfvars file does not exist. If it exists, a supplied `ALERT_EMAIL` or `APP_CHECK_DEBUG_TOKEN` must match it. Otherwise unset the variable, or edit or delete the file. The file must stay in the plain one-line form, with no block comments and no repeated keys. |
 | `RUN_TERRAFORM_APPLY` | `0` or `1` | Yes. Set to `1` to apply Terraform; `0` runs only the safe preview phases. |
 | `RUN_POSTHOG_TERRAFORM_APPLY` | `0` or `1` | Yes. Set to `1` to provision the environment's PostHog project/dashboard and write PostHog values into xcconfig. |
-| `RUN_FUNCTIONS_DEPLOY` | `0` or `1` | Yes. Set to `1` to deploy Cloud Functions; `0` skips the deploy. |
+| `RUN_FUNCTIONS_DEPLOY` | `0` or `1` | Yes. Set to `1` to deploy Cloud Functions; `0` skips the deploy. `1` is refused while `functions/.env` or `functions/.env.<project-id>` exists. |
 | `POSTHOG_API_KEY` | PostHog personal API key | Optional. If omitted and `RUN_POSTHOG_TERRAFORM_APPLY=1`, the provisioning script prompts silently. |
 | `GITHUB_ENVIRONMENT_REVIEWERS` | `IvanBoyko` | Required for protected environments when PostHog provisioning configures the GitHub Environment before storing `POSTHOG_API_KEY`. |
 
@@ -160,7 +160,7 @@ Pick explicit values before running the script:
 
 First create `config/environments/<env>.xcconfig` from the mapping in
 [Committed Environment Config](#committed-environment-config), with
-`replace-with-*` for the values that do not exist yet. Four keys must already be
+`replace-with-*` for the values that do not exist yet. Five keys must already be
 real, because the script refuses to run when they are missing or differ from the
 values passed to it:
 
@@ -168,6 +168,7 @@ values passed to it:
 - `CATVOX_ENVIRONMENT_PROTECTED`
 - `CATVOX_PROJECT_ID`
 - `CATVOX_TF_STATE_BUCKET`
+- `CATVOX_FUNCTION_REGION`
 
 Then, from the repository root:
 
@@ -360,12 +361,14 @@ Environment Model section of `docs/TRD.md` (ADR-0025).
 
 **Environment security tier (`CATVOX_ENVIRONMENT_PROTECTED`).** `true` for protected
 environments, `false` for mutable. Set it before the first `make environment-create`:
-that script, `make environment-destroy`, and every `make` target that initializes, plans,
-applies, imports into, or destroys a Terraform root refuse an environment that does not
-assign it exactly once. A value exported
+that script, `make environment-destroy`, `make functions-deploy`, and every `make` target
+that initializes, plans, applies, imports into, or destroys a Terraform root refuse an
+environment that does not assign it exactly once. A value exported
 in the shell never overrides the file; one that contradicts it is refused. The tier
 covers only the `CATVOX_ENVIRONMENT`, `CATVOX_PROJECT_ID`, and `CATVOX_TF_STATE_BUCKET`
-in the same file, so a run that would use any other is refused too. Terraform also
+in the same file, so a run that would use any other is refused too.
+`make functions-integration` and `make ios-validate-env-config` make the same check, and
+`make functions-deploy` also refuses any `CATVOX_FUNCTION_REGION` but the file's. Terraform also
 refuses an App Check debug token on a protected environment. `make ios-validate-env-config-structure` (via
 `scripts/validate-environment-config.mjs`) enforces the protected invariants; the
 full mutable-vs-protected difference table is in the Environment Model section of
@@ -579,8 +582,8 @@ GCP-admin credentials.
 - **Why not CI:** the CI service account has no `workloadIdentityPoolAdmin`
   (see `docs/CI_BOOTSTRAP.md`).
 - **The xcconfig comes first.** `config/environments/$ENV.xcconfig` must already
-  name this environment, its tier, its project ID, and its state bucket (see
-  Automated Creation).
+  name this environment, its tier, its project ID, its state bucket, and its
+  function region (see Automated Creation).
 - **Leave PostHog and Functions off** here; steps 3 and 4 do them.
 - **The run is expected to stop** right after the apply on a brand-new
   environment. The plist export validates the new plist against the xcconfig,
@@ -671,9 +674,27 @@ This is the environment's one and only operator-local deploy.
   once, then carry on; `make environment-doctor` prints the same command.
   Never pass `--force` to `firebase deploy`: there it also deletes deployed
   functions that are missing from the source.
+- `make functions-deploy` refuses a project ID, state bucket, or region that is not the
+  one in `config/environments/$ENV.xcconfig`, before it builds anything. The refusal does
+  not say which side is wrong, so do not clear the shell's value yet: if the xcconfig
+  still names the environment's previous project, the next run would deploy there.
+  1. Compare both values with what step 1 created: the project `$PROJECT_ID` and its
+     buckets. The state bucket is `catvox-tf-state-<project-id>`, and the name of the
+     `gcf-v2-sources-` bucket ends in the region.
+
+     ```bash
+     gcloud storage buckets list --project "$PROJECT_ID" --format='value(name)'
+     ```
+
+  2. Correct the side that is wrong: fix the xcconfig, or `unset` the value in the shell.
+- **Keep `CATVOX_PROJECT_ID` in the deploy command below.** It is what makes the deploy
+  refuse an xcconfig that still names another project.
+- `make functions-deploy` also refuses while `functions/.env` or
+  `functions/.env.<project-id>` exists: the Firebase CLI would load that file into the
+  deployed functions. Move it out of `functions/`.
 
 ```bash
-CATVOX_ENVIRONMENT="$ENV" make functions-deploy
+CATVOX_ENVIRONMENT="$ENV" CATVOX_PROJECT_ID="$PROJECT_ID" make functions-deploy
 CATVOX_ENVIRONMENT="$ENV" make environment-write-config PHASE=hosts
 CATVOX_ENVIRONMENT="$ENV" make ios-validate-release-safety   # no placeholder left
 git add "CatVox/Resources/Firebase/GoogleService-Info-$ENV.plist" "config/environments/$ENV.xcconfig"
