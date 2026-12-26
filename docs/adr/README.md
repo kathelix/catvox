@@ -78,6 +78,7 @@ Each ADR should usually contain:
 | 0029 | Host CatVox in a Kathelix Ltd Google Cloud Organization Folder | Accepted |
 | 0030 | Deploy a New Environment Operator-Locally Before Its Config Lands | Accepted |
 | 0031 | Host CatVox's Public Pages on GitHub Pages | Accepted |
+| 0032 | Analyse Clips with Gemini 3.8 Flash on the US Multi-Region | Accepted |
 
 ## Workflow
 

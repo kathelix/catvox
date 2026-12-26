@@ -16,9 +16,17 @@
 #     expired credentials or any other lookup error always stop the run;
 #   - BILLING_ACCOUNT_ID is required, and billing must read back as enabled
 #     after linking, before any bucket is created;
+#   - a bucket is created only when gcloud answers with a 404 for it; a bucket
+#     lookup that fails any other way (permission, expired credentials) stops
+#     the run before that bucket is created;
 #   - an App Check debug token (APP_CHECK_DEBUG_TOKEN, or one already in the
 #     tfvars file) is refused unless config/environments/<env>.xcconfig sets
 #     CATVOX_ENVIRONMENT_PROTECTED = false;
+#   - that xcconfig must declare the tier exactly once, true or false, even
+#     without a token, and a value in the shell must not contradict it. It must
+#     also name the CATVOX_ENVIRONMENT, CATVOX_PROJECT_ID, and
+#     CATVOX_TF_STATE_BUCKET of this run, so that a wrong environment name cannot
+#     lend another environment's tier to this project;
 #   - an existing terraform/core/env/<env>.tfvars is kept as-is, so a supplied
 #     ALERT_EMAIL or APP_CHECK_DEBUG_TOKEN that differs from it is refused
 #     rather than silently ignored; the file must be in the plain one-line form
@@ -182,27 +190,14 @@ refuse_unless_terraform_fmt_clean() {
 }
 
 # An App Check debug token lets any client that holds it pass App Check, so only
-# an environment whose committed xcconfig positively declares it mutable
-# (CATVOX_ENVIRONMENT_PROTECTED = false) may register one. A missing file, a
-# missing key, or any other value fails closed. $1 names where the token came
-# from, for the error message.
+# a mutable environment may register one. $1 names where the token came from, for
+# the error message.
 refuse_debug_token_unless_mutable() {
-  local origin="$1" tier
-  tier="$("${SCRIPT_DIR}/lib/read-xcconfig-value.sh" "${ENV_CONFIG}" CATVOX_ENVIRONMENT_PROTECTED)"
-  case "${tier}" in
-    false)
-      return 0
-      ;;
-    true)
-      echo "Refusing ${origin}: '${ENVIRONMENT}' is a protected environment (CATVOX_ENVIRONMENT_PROTECTED = true in ${ENV_CONFIG})." >&2
-      echo "Protected environments must not register an App Check debug token." >&2
-      ;;
-    *)
-      echo "Refusing ${origin}: cannot confirm '${ENVIRONMENT}' is a mutable environment." >&2
-      echo "${ENV_CONFIG} must exist and set CATVOX_ENVIRONMENT_PROTECTED = false (found: '${tier}')." >&2
-      ;;
-  esac
-  exit 1
+  if [[ "${TIER_PROTECTED}" != "false" ]]; then
+    echo "Refusing ${1}: '${ENVIRONMENT}' is a protected environment (CATVOX_ENVIRONMENT_PROTECTED = true in ${ENV_CONFIG})." >&2
+    echo "Protected environments must not register an App Check debug token." >&2
+    exit 1
+  fi
 }
 
 refuse_tfvars_mismatch() {  # $1 = supplied variable, $2 = tfvars key
@@ -243,6 +238,34 @@ lookup_project() {
     exit 1
   fi
   rm -f "${err_file}"
+}
+
+# Look up a Cloud Storage bucket three ways: it exists (returns 0), gcloud
+# answers that it does not exist (returns 1), or the lookup failed (stops the
+# run). Only a 404 naming this bucket, "gs://<bucket> not found: 404." (gcloud
+# 592), means it does not exist. A bucket this account cannot read gets a 403
+# ending "(or it may not exist)"; that, like expired credentials, stops the run
+# here instead of going on to create the bucket.
+bucket_exists() {  # $1 = bucket name
+  local err_file rc=0
+  if ! err_file="$(mktemp "${TMPDIR:-/tmp}/catvox-bucket-describe.XXXXXX")"; then
+    echo "Could not create a temporary file to look up bucket gs://${1}." >&2
+    exit 1
+  fi
+  gcloud storage buckets describe "gs://${1}" --project="${PROJECT_ID}" >/dev/null 2>"${err_file}" || rc=$?
+  if [[ "${rc}" -eq 0 ]]; then
+    rm -f "${err_file}"
+    return 0
+  fi
+  if grep -qF -- "gs://${1} not found: 404" "${err_file}"; then
+    rm -f "${err_file}"
+    return 1
+  fi
+  echo "Could not look up bucket gs://${1} (gcloud exited ${rc}); stopping before creating it:" >&2
+  cat "${err_file}" >&2
+  rm -f "${err_file}"
+  echo "Fix the error above (for expired credentials, run gcloud auth login), then re-run." >&2
+  exit 1
 }
 
 require_value CATVOX_ENVIRONMENT "${ENVIRONMENT}"
@@ -356,6 +379,14 @@ fi
 # project without billing, and failing there leaves a half-built environment.
 require_value BILLING_ACCOUNT_ID "${BILLING_ACCOUNT_ID}"
 
+# Security tier. Every run needs it, with or without a token: Terraform has no
+# default for it, and the plan that would refuse runs only after the cloud
+# bootstrap.
+TIER_PROTECTED="$("${SCRIPT_DIR}/lib/read-environment-tier.sh" "${ENV_CONFIG}" "${ENVIRONMENT}" "${PROJECT_ID}" "${STATE_BUCKET}")" || {
+  echo "Refusing to create '${ENVIRONMENT}': its security tier is not certain." >&2
+  exit 1
+}
+
 # App Check debug token and the private tfvars values.
 if [[ -n "${APP_CHECK_DEBUG_TOKEN}" ]]; then
   refuse_debug_token_unless_mutable "APP_CHECK_DEBUG_TOKEN"
@@ -435,7 +466,7 @@ else
   firebase projects:addfirebase "${PROJECT_ID}" --non-interactive
 fi
 
-if gcloud storage buckets describe "gs://${STATE_BUCKET}" --project="${PROJECT_ID}" >/dev/null 2>&1; then
+if bucket_exists "${STATE_BUCKET}"; then
   echo "Terraform state bucket ${STATE_BUCKET} already exists."
 else
   gcloud storage buckets create "gs://${STATE_BUCKET}" \
@@ -448,7 +479,7 @@ fi
 PROJECT_NUMBER="$(gcloud projects describe "${PROJECT_ID}" --format='value(projectNumber)')"
 GCF_SOURCES_BUCKET="gcf-v2-sources-${PROJECT_NUMBER}-${REGION}"
 
-if gcloud storage buckets describe "gs://${GCF_SOURCES_BUCKET}" --project="${PROJECT_ID}" >/dev/null 2>&1; then
+if bucket_exists "${GCF_SOURCES_BUCKET}"; then
   echo "Cloud Functions source bucket ${GCF_SOURCES_BUCKET} already exists."
 else
   gcloud storage buckets create "gs://${GCF_SOURCES_BUCKET}" \

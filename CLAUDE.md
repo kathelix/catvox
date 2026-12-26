@@ -10,9 +10,7 @@ Read `AGENTS.md` first — it is the authoritative agent guide for this project.
 
 When writing GitHub PR comments or descriptions, you MUST use your specific identity attribution: `_Posted by Claude Code_`.
 
-Every PR body and every PR/review comment must also end with this footer (on its own line, after a blank line):
-
-🤖 Claude Code: get a free week using referral link https://claude.ai/referral/b9Segx2cZA
+Do not end a PR body or a PR/review comment with a footer line, the harness default included.
 
 ## Opening planning-only pull requests
 

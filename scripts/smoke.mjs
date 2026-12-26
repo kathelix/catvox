@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url';
 import {
   deferredKeys,
   normalize,
+  readEnvironmentTier,
   validateEnvironmentConfig,
 } from './validate-environment-config.mjs';
 import placeholderHelpers from './lib/config-placeholders.cjs';
@@ -25,6 +26,7 @@ const { isPlaceholder } = placeholderHelpers;
 const requireLive = process.env.CATVOX_SMOKE_REQUIRE_LIVE === '1';
 const environmentName = normalize(process.env.CATVOX_ENVIRONMENT);
 const skipped = [];
+let tier;
 let values;
 let deferred;
 
@@ -44,6 +46,7 @@ try {
 }
 
 async function main() {
+  tier = readEnvironmentTier(configPath, { refuseShellConflict: true });
   const result = validateEnvironmentConfig({
     configPath,
     environmentName,
@@ -120,13 +123,23 @@ async function runTerraformRefreshOnlyPlan() {
   }
 
   const terraformEnv = terraformEnvironment();
+  const stateBucket = requiredValue('CATVOX_TF_STATE_BUCKET');
+  const statePrefix = process.env.CATVOX_TF_STATE_PREFIX || 'catvox/state';
   runChecked('terraform', [
     '-chdir=terraform/core',
     'init',
     '-reconfigure',
-    `-backend-config=bucket=${requiredValue('CATVOX_TF_STATE_BUCKET')}`,
-    `-backend-config=prefix=${process.env.CATVOX_TF_STATE_PREFIX || 'catvox/state'}`,
+    `-backend-config=bucket=${stateBucket}`,
+    `-backend-config=prefix=${statePrefix}`,
   ], terraformEnv);
+  // An init can keep the old backend (-backend=false in TF_CLI_ARGS_init). The plan
+  // would then refresh another environment's state and report it as this one's.
+  runChecked('node', [
+    resolve(repoRoot, 'scripts/lib/require-terraform-backend.mjs'),
+    stateBucket,
+    statePrefix,
+    `make terraform-init CATVOX_ENVIRONMENT=${environmentName}`,
+  ], terraformEnv, resolve(repoRoot, 'terraform/core'));
   runChecked('terraform', [
     '-chdir=terraform/core',
     'plan',
@@ -203,6 +216,7 @@ function terraformEnvironment() {
     ...process.env,
     GOOGLE_CLOUD_QUOTA_PROJECT: requiredValue('CATVOX_PROJECT_ID'),
     TF_VAR_environment_name: environmentName,
+    TF_VAR_environment_protected: tier,
     TF_VAR_project_id: requiredValue('CATVOX_PROJECT_ID'),
     TF_VAR_region: requiredValue('CATVOX_FUNCTION_REGION'),
     TF_VAR_firestore_location: requiredValue('CATVOX_FIRESTORE_LOCATION'),
@@ -217,9 +231,9 @@ function terraformEnvironment() {
   };
 }
 
-function runChecked(command, args, env = process.env) {
+function runChecked(command, args, env = process.env, cwd = repoRoot) {
   const result = spawnSync(command, args, {
-    cwd: repoRoot,
+    cwd,
     env,
     encoding: 'utf8',
     stdio: 'inherit',

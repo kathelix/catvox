@@ -152,12 +152,16 @@ else
   fail "billing is not linked to ${PROJECT_ID} — link a billing account before deploy"
 fi
 
+# The checks below search captured answers with a here-string, never with
+# `printf … | grep -q`: grep -q exits at the first match, printf can then die of
+# SIGPIPE, and pipefail would report an item that is present as missing.
+
 # 2 — Required APIs enabled.
 echo "APIs:"
 enabled_apis="$(gcloud services list --enabled --project "$PROJECT_ID" --format='value(config.name)' 2>/dev/null || true)"
 missing_apis=()
 for api in "${REQUIRED_APIS[@]}"; do
-  printf '%s\n' "$enabled_apis" | grep -qxF "$api" || missing_apis+=("$api")
+  grep -qxF "$api" <<< "$enabled_apis" || missing_apis+=("$api")
 done
 if [[ "${#missing_apis[@]}" -eq 0 ]]; then
   pass "all ${#REQUIRED_APIS[@]} required APIs enabled"
@@ -173,7 +177,7 @@ ci_roles="$(gcloud projects get-iam-policy "$PROJECT_ID" \
   --format='value(bindings.role)' 2>/dev/null || true)"
 missing_roles=()
 for role in "${REQUIRED_ROLES[@]}"; do
-  printf '%s\n' "$ci_roles" | grep -qxF "$role" || missing_roles+=("$role")
+  grep -qxF "$role" <<< "$ci_roles" || missing_roles+=("$role")
 done
 if [[ "${#missing_roles[@]}" -eq 0 ]]; then
   pass "all ${#REQUIRED_ROLES[@]} required roles present"
@@ -197,8 +201,8 @@ wif_cond="$(gcloud iam workload-identity-pools providers describe "$WIF_PROVIDER
 if [[ -z "$wif_cond" ]]; then
   fail "WIF provider '${WIF_PROVIDER}' not found or has no attribute condition"
 else
-  if printf '%s' "$wif_cond" | grep -qF "assertion.environment == '${ENVIRONMENT}'" \
-     && printf '%s' "$wif_cond" | grep -qF "assertion.repository == '${GITHUB_REPO}'"; then
+  if grep -qF "assertion.environment == '${ENVIRONMENT}'" <<< "$wif_cond" \
+     && grep -qF "assertion.repository == '${GITHUB_REPO}'" <<< "$wif_cond"; then
     pass "WIF provider is scoped to environment '${ENVIRONMENT}' and repo '${GITHUB_REPO}'"
   else
     fail "WIF provider attribute condition is not scoped to environment '${ENVIRONMENT}' + repo '${GITHUB_REPO}'"
@@ -215,7 +219,7 @@ wif_binding_members="$(gcloud iam service-accounts get-iam-policy "$CI_SA" --pro
   --flatten='bindings[].members' \
   --filter="bindings.role:roles/iam.workloadIdentityUser" \
   --format='value(bindings.members)' 2>/dev/null || true)"
-if printf '%s\n' "$wif_binding_members" | grep -qF "workloadIdentityPools/${WIF_POOL}/attribute.environment/${ENVIRONMENT}"; then
+if grep -qF "workloadIdentityPools/${WIF_POOL}/attribute.environment/${ENVIRONMENT}" <<< "$wif_binding_members"; then
   pass "CI SA has the WIF impersonation binding (roles/iam.workloadIdentityUser, attribute.environment/${ENVIRONMENT})"
 else
   fail "CI SA is missing roles/iam.workloadIdentityUser for principalSet .../attribute.environment/${ENVIRONMENT} — GitHub Actions cannot impersonate ${CI_SA}; every WIF auth fails. Restore operator-local: terraform apply (google_service_account_iam_member.ci_sa_wif_binding)"
@@ -249,7 +253,7 @@ else
     --filter="bindings.members:serviceAccount:${COMPUTE_SA}" \
     --format='value(bindings.role)' 2>/dev/null || true)"
   for role in roles/artifactregistry.writer roles/logging.logWriter; do
-    if printf '%s\n' "$compute_roles" | grep -qxF "$role"; then
+    if grep -qxF "$role" <<< "$compute_roles"; then
       pass "compute SA has ${role}"
     else
       fail "compute SA (${COMPUTE_SA}) missing ${role} — Gen2 build fails (image push / build logs); grant via terraform apply (terraform/core/iam.tf compute_sa_*)"
@@ -259,7 +263,7 @@ else
     --flatten='bindings[].members' \
     --filter="bindings.role:roles/iam.serviceAccountUser" \
     --format='value(bindings.members)' 2>/dev/null || true)"
-  if printf '%s\n' "$backend_actas" | grep -qF "serviceAccount:${COMPUTE_SA}"; then
+  if grep -qF "serviceAccount:${COMPUTE_SA}" <<< "$backend_actas"; then
     pass "compute SA can actAs ${BACKEND_SA} (roles/iam.serviceAccountUser)"
   else
     fail "compute SA (${COMPUTE_SA}) lacks roles/iam.serviceAccountUser on ${BACKEND_SA} — Gen2 deploy fails setting the Cloud Run runtime identity (iam.serviceAccounts.actAs denied); grant via terraform apply"

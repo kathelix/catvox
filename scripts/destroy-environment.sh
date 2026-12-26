@@ -15,6 +15,20 @@
 #   ALLOW_PROTECTED_DESTROY=<env>        additionally required, and must equal
 #                                        CATVOX_ENVIRONMENT, when the environment
 #                                        is protected (CATVOX_ENVIRONMENT_PROTECTED=true).
+#   The tier is read from the xcconfig (scripts/lib/read-environment-tier.sh);
+#   an environment whose tier is not certain is refused outright, and so is a
+#   project or state bucket that is not the one in that xcconfig.
+#
+# Before step 1 changes anything, everything a later step relies on must be known:
+# the function region and the project number (the bucket in step 4 is named after
+# them), and a GitHub repository whose environments can be listed (gh answers a
+# missing repository and a missing environment with the same 404, so step 5 could
+# not tell them apart). Found out later, each would leave something behind once
+# step 6 has deleted the state a re-run needs. This does not prove that the region
+# and the repository are this environment's. With a wrong region, or another
+# repository this account can see, step 4 or 5 acts on the wrong target: it deletes
+# that region's sources bucket, or that repository's GitHub Environment of the same
+# name, if there is one. This environment's own stays behind, and the run succeeds.
 #
 # Order matters and is load-bearing:
 #   1. empty the force_destroy=false raw-videos bucket so Terraform can delete it;
@@ -27,7 +41,8 @@
 #      state it holds, AND the GitHub cleanup — nothing recoverable runs after it).
 #
 # Idempotent: absent resources are skipped, so a re-run after a partial teardown
-# converges. Only not-found / no-state conditions are tolerated — a genuine
+# converges. The exception is the state bucket: steps 2 and 3 need it, so a run
+# without it aborts there. Only not-found / no-state conditions are tolerated — a genuine
 # failure (terraform destroy, a bucket that survives deletion or whose status
 # probe fails for any reason other than not-found, PostHog destroy while its
 # state exists, a PostHog state probe that fails for any reason other than an
@@ -47,7 +62,7 @@ ENVIRONMENT="${CATVOX_ENVIRONMENT:?CATVOX_ENVIRONMENT is required}"
 PROJECT_ID="${CATVOX_PROJECT_ID:?CATVOX_PROJECT_ID is required}"
 REGION="${CATVOX_FUNCTION_REGION:-}"
 STATE_BUCKET="${CATVOX_TF_STATE_BUCKET:-catvox-tf-state-${PROJECT_ID}}"
-PROTECTED="${CATVOX_ENVIRONMENT_PROTECTED:-false}"
+ENV_CONFIG="${CATVOX_ENV_CONFIG:-config/environments/${ENVIRONMENT}.xcconfig}"
 TFVARS_FILE="${CATVOX_TF_VARS_FILE:-terraform/core/env/${ENVIRONMENT}.tfvars}"
 CONFIRM="${CONFIRM:-}"
 ALLOW_PROTECTED_DESTROY="${ALLOW_PROTECTED_DESTROY:-}"
@@ -67,6 +82,13 @@ if [[ "$CONFIRM" != "destroy" ]]; then
   echo "Re-run with: make environment-destroy CATVOX_ENVIRONMENT=${ENVIRONMENT} CONFIRM=destroy" >&2
   exit 1
 fi
+# Read from the xcconfig, before step 1 empties the videos bucket. A tier that is
+# undeclared, ambiguous, or contradicted by the shell stops the run here, and so
+# does another environment's project or state bucket.
+PROTECTED="$(scripts/lib/read-environment-tier.sh "$ENV_CONFIG" "$ENVIRONMENT" "$PROJECT_ID" "$STATE_BUCKET")" || {
+  echo "Refusing to destroy '${ENVIRONMENT}': its security tier is not certain." >&2
+  exit 1
+}
 if [[ "$PROTECTED" == "true" && "$ALLOW_PROTECTED_DESTROY" != "$ENVIRONMENT" ]]; then
   echo "'${ENVIRONMENT}' is a PROTECTED environment (CATVOX_ENVIRONMENT_PROTECTED=true)." >&2
   echo "Refusing without an explicit acknowledgement. Re-run with:" >&2
@@ -79,7 +101,26 @@ echo "Keeps the GCP project; removes Terraform-managed resources, the script-cre
 echo "state + Functions-source buckets, and the GitHub Environment."
 echo
 
-PROJECT_NUMBER="$(gcloud projects describe "$PROJECT_ID" --format='value(projectNumber)' 2>/dev/null || true)"
+# What later steps rely on (see the header). The lookups are read-only, and their
+# stderr is left alone, so gcloud's and gh's own errors reach the operator.
+if [[ -z "$REGION" ]]; then
+  echo "ERROR: CATVOX_FUNCTION_REGION is required to find the Functions sources bucket; aborting before any change" >&2
+  exit 1
+fi
+if ! PROJECT_NUMBER="$(gcloud projects describe "$PROJECT_ID" --format='value(projectNumber)')"; then
+  echo "ERROR: could not look up project ${PROJECT_ID} (see gcloud's error above); aborting before any change" >&2
+  exit 1
+fi
+if [[ -z "$PROJECT_NUMBER" ]]; then
+  echo "ERROR: gcloud returned no project number for ${PROJECT_ID}; aborting before any change" >&2
+  exit 1
+fi
+if ! gh api "repos/${REPO}/environments" >/dev/null; then
+  echo "ERROR: could not list the GitHub Environments of ${REPO} (see gh's error above); aborting before any change" >&2
+  echo "Check GITHUB_REPO and gh auth status, then re-run." >&2
+  exit 1
+fi
+
 RAW_VIDEOS_BUCKET="catvox-raw-videos-${PROJECT_ID}"
 
 # Terraform requires alert_email (no default). Its value is irrelevant when
@@ -92,15 +133,18 @@ export TF_VAR_alert_email="${TF_VAR_alert_email:-teardown-noop@example.invalid}"
 # versions, leaving noncurrent ones that would block the subsequent bucket delete.
 empty_bucket() { gcloud storage rm --recursive --all-versions "gs://$1/**" >/dev/null 2>&1 || true; }
 
-# Classify a bucket as exists | absent | error. A describe that fails for any
-# reason OTHER than not-found (permission, auth, transient) is "error" — callers
-# must treat it as indeterminate and abort, never as "absent", so a probe failure
-# cannot silently skip cleanup or mask a failed delete.
+# Classify a bucket as exists | absent | error. Only gcloud's 404 naming this
+# bucket, "gs://<bucket> not found: 404." (gcloud 592), is "absent". A describe
+# that fails for any other reason (permission, auth, transient) is "error" —
+# callers must treat it as indeterminate and abort, never as "absent", so a
+# probe failure cannot silently skip cleanup or mask a failed delete. A bare
+# "404" is not proof: the Functions sources bucket's name holds the project
+# number, so a permission error that names it can contain "404" too.
 bucket_status() {
   local out
   if out="$(gcloud storage buckets describe "gs://$1" --project "$PROJECT_ID" 2>&1)"; then
     echo exists
-  elif printf '%s' "$out" | grep -qiE 'not found|does not exist|404|no such bucket'; then
+  elif [[ "$out" == *"gs://$1 not found: 404"* ]]; then
     echo absent
   else
     echo error
@@ -123,6 +167,22 @@ purge_bucket() {  # $1 = bucket name
   esac
 }
 
+# Whether a failed command's output proves that the thing is already gone: one line
+# is exactly the tool's own "absent" error, and no other line is an error from that
+# tool. Matching loose words is not proof: a warning that says "not found" next to
+# a permission error would read as absent, and step 6 would delete the state.
+only_error_is() {  # $1 = output, $2 = the "absent" line, $3 = the tool's error prefix
+  local line found=1
+  while IFS= read -r line; do
+    if [[ "$line" == "$2" ]]; then
+      found=0
+    elif [[ "$line" == "$3"* ]]; then
+      return 1
+    fi
+  done <<< "$1"
+  return "$found"
+}
+
 # 1 — Empty the force_destroy=false raw-videos bucket (Terraform deletes the
 #     bucket itself in step 2, but only once it is empty).
 echo "1/6 Emptying raw-videos bucket ${RAW_VIDEOS_BUCKET} ..."
@@ -137,7 +197,10 @@ esac
 echo "2/6 terraform destroy (core) ..."
 make terraform-destroy CONFIRM=destroy \
   CATVOX_ENVIRONMENT="$ENVIRONMENT" \
+  CATVOX_ENV_CONFIG="$ENV_CONFIG" \
   CATVOX_PROJECT_ID="$PROJECT_ID" \
+  CATVOX_TF_STATE_BUCKET="$STATE_BUCKET" \
+  ALLOW_PROTECTED_DESTROY="$ALLOW_PROTECTED_DESTROY" \
   CATVOX_TF_VARS_FILE="$TFVARS_FILE"
 
 # 3 — PostHog Terraform destroy. Gate on whether PostHog state actually exists
@@ -158,8 +221,11 @@ if posthog_ls="$(gcloud storage ls "$posthog_glob" 2>&1)"; then
   echo "  PostHog state present — destroying (a failure aborts before the state bucket is deleted)"
   make posthog-terraform-destroy CONFIRM=destroy \
     CATVOX_ENVIRONMENT="$ENVIRONMENT" \
-    CATVOX_PROJECT_ID="$PROJECT_ID"
-elif printf '%s' "$posthog_ls" | grep -qiE 'matched no objects|not found|does not exist'; then
+    CATVOX_ENV_CONFIG="$ENV_CONFIG" \
+    CATVOX_PROJECT_ID="$PROJECT_ID" \
+    CATVOX_TF_STATE_BUCKET="$STATE_BUCKET" \
+    ALLOW_PROTECTED_DESTROY="$ALLOW_PROTECTED_DESTROY"
+elif only_error_is "$posthog_ls" "ERROR: (gcloud.storage.ls) One or more URLs matched no objects." "ERROR:"; then
   echo "  no PostHog state under ${posthog_glob}; skipping"
 else
   echo "  ERROR: could not determine PostHog state — the probe failed: ${posthog_ls}" >&2
@@ -170,26 +236,25 @@ fi
 # 4 — Delete the script-created Cloud Functions Gen2 sources bucket (outside the
 #     Terraform graph — Terraform manages only its IAM, removed in step 2).
 echo "4/6 Deleting Cloud Functions sources bucket ..."
-if [[ -n "$PROJECT_NUMBER" && -n "$REGION" ]]; then
-  src_bucket="gcf-v2-sources-${PROJECT_NUMBER}-${REGION}"
-  purge_bucket "$src_bucket"
-else
-  echo "  project number or region unavailable; skipping sources bucket"
-fi
+purge_bucket "gcf-v2-sources-${PROJECT_NUMBER}-${REGION}"
 
 # 5 — Delete the GitHub Environment and its secrets, BEFORE the state bucket. gh
 #     is a required tool (checked up front), so reaching here means it is present.
-#     Tolerate only a genuine 404 (already gone); a 403 / auth / network /
-#     malformed error aborts. Doing this before the irreversible state-bucket
-#     deletion means a gh failure leaves the state bucket intact, so a re-run can
-#     still terraform-init and retry the GitHub cleanup.
+#     Tolerate only a genuine 404; a 403 / auth / network / malformed error aborts.
+#     The listing before step 1 rules out a repository that does not exist, so a 404
+#     means already gone, provided that GITHUB_REPO is this environment's repository.
+#     Doing this before the irreversible state-bucket deletion means a gh failure
+#     leaves the state bucket intact, so a re-run can still terraform-init and
+#     retry the GitHub cleanup.
 echo "5/6 Deleting GitHub Environment '${ENVIRONMENT}' ..."
-if gh_out="$(gh api --method DELETE "repos/${REPO}/environments/${ENVIRONMENT}" 2>&1)"; then
+# Only stderr is captured: gh prints the response body to stdout without a newline,
+# so with both streams together its error would not be on a line of its own.
+if gh_err="$(gh api --method DELETE "repos/${REPO}/environments/${ENVIRONMENT}" 2>&1 >/dev/null)"; then
   echo "  deleted"
-elif printf '%s' "$gh_out" | grep -qiE 'HTTP 404|Not Found'; then
+elif only_error_is "$gh_err" "gh: Not Found (HTTP 404)" "gh:"; then
   echo "  not present or already deleted; skipping"
 else
-  echo "  ERROR: could not delete the '${ENVIRONMENT}' GitHub Environment: ${gh_out}" >&2
+  echo "  ERROR: could not delete the '${ENVIRONMENT}' GitHub Environment: ${gh_err}" >&2
   exit 1
 fi
 

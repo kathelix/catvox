@@ -1,5 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
 const { mkdtempSync, rmSync, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { tmpdir } = require('node:os');
@@ -7,6 +8,7 @@ const { tmpdir } = require('node:os');
 const {
   argValue,
   assertMutationGateAllowed,
+  assertProjectBelongsToEnvironment,
   configValue,
   isIntegrationSafeEnvironment,
   isPlaceholder,
@@ -78,6 +80,86 @@ test('mutation gate rejects empty integration-safe allowlists', () => {
     }),
     /CATVOX_ENVIRONMENT=dev/
   );
+});
+
+test('integration tests refuse a project that is not the one in the environment config', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'catvox-project-'));
+  const file = join(dir, 'safe.xcconfig');
+  const config = (...lines) => writeFileSync(file, lines.join('\n'));
+  const tier = 'CATVOX_ENVIRONMENT_PROTECTED = false';
+  const refused = (pattern, name = 'safe', project = 'safe-project') =>
+    assert.throws(() => assertProjectBelongsToEnvironment(name, project, file), pattern);
+
+  try {
+    config('CATVOX_ENVIRONMENT = safe', 'CATVOX_PROJECT_ID = safe-project', tier);
+    assert.doesNotThrow(() => assertProjectBelongsToEnvironment('safe', 'safe-project', file));
+    refused(/in project protected-project: .*CATVOX_PROJECT_ID is 'protected-project'/, 'safe', 'protected-project');
+    refused(/CATVOX_ENVIRONMENT is 'other'/, 'other');
+
+    config('CATVOX_ENVIRONMENT = safe', tier);
+    refused(/CATVOX_PROJECT_ID is not set/);
+    config('CATVOX_ENVIRONMENT = safe', 'CATVOX_PROJECT_ID = safe-project', 'CATVOX_PROJECT_ID = other', tier);
+    refused(/must be assigned exactly once/);
+    rmSync(file);
+    refused(/does not exist/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('integration tests default to the committed config of the named environment', () => {
+  assert.throws(
+    () => assertProjectBelongsToEnvironment('no-such-environment', 'any-project'),
+    /config\/environments\/no-such-environment\.xcconfig does not exist/
+  );
+});
+
+test('the integration run stops at a foreign project before any backend call', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'catvox-harness-'));
+  const config = join(dir, 'safe.xcconfig');
+  const noNetwork = join(dir, 'no-network.js');
+
+  try {
+    writeFileSync(config, [
+      'CATVOX_ENVIRONMENT = safe',
+      'CATVOX_PROJECT_ID = safe-project',
+      'CATVOX_ENVIRONMENT_PROTECTED = false',
+    ].join('\n'));
+    writeFileSync(noNetwork, "globalThis.fetch = () => { throw new Error('reached the network'); };");
+
+    const run = (projectId) => spawnSync(
+      process.execPath,
+      ['--require', noNetwork, join(__dirname, '../lib-integration/integration/verifyQuotaContract.js'), '--confirm'],
+      {
+        encoding: 'utf8',
+        env: {
+          PATH: process.env.PATH,
+          GOOGLE_APPLICATION_CREDENTIALS: '/nonexistent',
+          CATVOX_ENVIRONMENT: 'safe',
+          CATVOX_ENV_CONFIG: config,
+          CATVOX_PROJECT_ID: projectId,
+          CATVOX_INTEGRATION_MUTATIONS_ALLOWED: '1',
+          CATVOX_INTEGRATION_SAFE_ENVIRONMENTS: 'safe',
+          CATVOX_SIGNED_UPLOAD_URL_ENDPOINT: 'https://upload.invalid',
+          CATVOX_ANALYSE_VIDEO_ENDPOINT: 'https://analyse.invalid',
+          CATVOX_FIREBASE_APP_ID: 'app',
+          CATVOX_FIREBASE_API_KEY: 'key',
+          CATVOX_IOS_BUNDLE_ID: 'bundle',
+          CATVOX_APP_CHECK_DEBUG_TOKEN: 'token',
+        },
+      }
+    );
+
+    const foreign = run('protected-project');
+    assert.equal(foreign.status, 1);
+    assert.match(foreign.stderr, /Refusing to touch backend data in project protected-project/);
+    assert.doesNotMatch(foreign.stderr, /reached the network|Cleanup/);
+
+    // Control: its own project gets past the gate, to the blocked first call.
+    assert.match(run('safe-project').stderr, /reached the network/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('parseList trims entries and drops empty items', () => {

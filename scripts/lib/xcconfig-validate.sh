@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Shared xcconfig value validator. Sourced (not executed) by
-# scripts/lib/read-xcconfig-value.sh and scripts/lib/emit-xcconfig-env.sh.
+# Shared xcconfig checks. Sourced (not executed) by the scripts in scripts/lib that
+# read an xcconfig, and by scripts that act on a value from one.
 #
 # Validation rules:
 # - keys ending in _HOST or _HOST_NAME must be hostnames only: no scheme, path,
@@ -38,4 +38,37 @@ xcconfig_validate_value() {
     return 1
   fi
   return 0
+}
+
+# Print the value of every assignment of key $2 in file $1, as [value], one per line.
+# Conditional assignments (KEY[config=...]) count too: Xcode would honour them.
+xcconfig_assignments() {
+  awk -v key="$2" '
+    $0 ~ "^[ \t]*" key "[ \t]*(=|\\[)" {
+      sub(/^[^=]*=/, ""); gsub(/^[ \t\r]+|[ \t\r]+$/, ""); print "[" $0 "]"
+    }' "$1"
+}
+
+# Return 2, with the reason on stderr, unless file $1 assigns key $2 exactly once, to
+# the value $3 that the caller is about to act on. The shell and the make command line
+# override the file. With two assignments, Make takes the first and Xcode the last.
+xcconfig_require_value() {
+  local file="$1" key="$2" used="$3" found value
+  found="$(xcconfig_assignments "$file" "$key")"
+  if [[ "$found" == *$'\n'* ]]; then
+    printf 'error: %s must be assigned exactly once in %s, found: %s\n' "$key" "$file" "${found//$'\n'/ }" >&2
+    return 2
+  fi
+  value="${found#\[}"
+  value="${value%\]}"
+  case "$value" in
+    "" | *replace-with* | *'<'* | *'$('*)
+      printf "error: %s is not set in %s (found: '%s'). Set it there first.\n" "$key" "$file" "$value" >&2
+      return 2 ;;
+  esac
+  if [[ "$used" != "$value" ]]; then
+    printf "error: %s is '%s' for this run, but '%s' in %s. Check CATVOX_ENVIRONMENT, CATVOX_ENV_CONFIG, and any value exported in the shell or given to make.\n" \
+      "$key" "$used" "$value" "$file" >&2
+    return 2
+  fi
 }

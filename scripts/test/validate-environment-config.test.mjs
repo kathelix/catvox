@@ -3,10 +3,12 @@
 // `make scripts-test` or `node --test scripts/test/validate-environment-config.test.mjs`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { appendFileSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { validateEnvironmentConfig } from '../validate-environment-config.mjs';
+import { fileURLToPath } from 'node:url';
+import { readEnvironmentTier, validateEnvironmentConfig } from '../validate-environment-config.mjs';
 
 // A complete, internally-consistent, non-placeholder config for a fictional
 // environment. Overrides let each test perturb exactly one property.
@@ -190,4 +192,36 @@ test('the declared environment must match the validated name', () => {
     () => validateEnvironmentConfig({ configPath, environmentName: 'mismatch' }),
     /being validated as/
   );
+});
+
+// The tier must be assigned exactly once. Make keeps the first assignment and
+// Xcode the last, so with two of them the readers would disagree.
+for (const [first, second] of [['false', 'true'], ['true', 'false'], ['', 'true'], ['true', '']]) {
+  test(`two tier assignments are refused: '${first}' then '${second}'`, () => {
+    const { configPath } = writeConfig('shielded', { ...PROTECTED, CATVOX_ENVIRONMENT_PROTECTED: first });
+    appendFileSync(configPath, `CATVOX_ENVIRONMENT_PROTECTED = ${second}\n`);
+    assert.throws(
+      () => validateEnvironmentConfig({ configPath, environmentName: 'shielded' }),
+      /security tier ambiguous/
+    );
+  });
+}
+
+test('a conditional tier assignment is refused', () => {
+  const { configPath } = writeConfig('shielded', PROTECTED);
+  appendFileSync(configPath, 'CATVOX_ENVIRONMENT_PROTECTED[config=Debug] = false\n');
+  assert.throws(() => readEnvironmentTier(configPath), /security tier ambiguous/);
+});
+
+test('smoke refuses a shell tier that contradicts the config, before running any tool', () => {
+  const { configPath } = writeConfig('shielded', PROTECTED);
+  const smoke = (extra) =>
+    spawnSync(process.execPath, [fileURLToPath(new URL('../smoke.mjs', import.meta.url))], {
+      encoding: 'utf8',
+      env: { PATH: '/usr/bin:/bin', CATVOX_ENVIRONMENT: 'shielded', CATVOX_ENV_CONFIG: configPath, ...extra },
+    });
+  const refused = smoke({ CATVOX_ENVIRONMENT_PROTECTED: 'false' });
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /'false' in the shell or on the make command line, but true/);
+  assert.equal(refused.stdout, '');
 });

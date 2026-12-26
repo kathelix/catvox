@@ -8,6 +8,7 @@ mock_provider "google-beta" {}
 
 variables {
   environment_name                 = "test"
+  environment_protected            = "false"
   project_id                       = "test-project"
   region                           = "us-central1"
   firestore_location               = "nam5"

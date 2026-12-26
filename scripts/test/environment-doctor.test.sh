@@ -31,21 +31,23 @@ ln -s "$real_node" "$SANDBOX/bin/node"
 cat > "$SANDBOX/bin/gcloud" <<'SH'
 #!/usr/bin/env bash
 args="$*"
+# MOCK_MORE_LINES names a file of unrelated lines to print after a list answer.
+more() { [[ -z "${MOCK_MORE_LINES:-}" ]] || cat "$MOCK_MORE_LINES"; }
 # Order matters: more-specific patterns first. The MOCK_* defaults below use the
 # ${VAR-default} (unset-only) form so a case can override one to "" to force a
 # FAIL while every other check stays green.
 case "$args" in
   *"billing projects describe"*) printf '%s\n' "${MOCK_BILLING:-True}";;
   *projectNumber*) printf '%s\n' "${MOCK_PROJECT_NUMBER-123456}";;
-  *"services list"*) printf '%s\n' "${MOCK_APIS:-}";;
+  *"services list"*) printf '%s\n' "${MOCK_APIS:-}"; more;;
   *"providers describe"*attributeMapping*) printf '%s\n' "${MOCK_WIF_MAP-assertion.environment}";;
   *"providers describe"*)
-     printf '%s\n' "${MOCK_WIF_COND:-assertion.repository == 'kathelix/catvox' && assertion.environment == 'sbx'}";;
+     printf '%s\n' "${MOCK_WIF_COND:-assertion.repository == 'kathelix/catvox' && assertion.environment == 'sbx'}"; more;;
   *"workload-identity-pools describe"*) printf '%s\n' "${MOCK_WIF_STATE:-ACTIVE}";;
   *"service-accounts get-iam-policy"*catvox-ci-sa*)
-     printf '%s\n' "${MOCK_WIF_BINDING-principalSet://iam.googleapis.com/projects/123456/locations/global/workloadIdentityPools/github-actions-pool/attribute.environment/sbx}";;
+     printf '%s\n' "${MOCK_WIF_BINDING-principalSet://iam.googleapis.com/projects/123456/locations/global/workloadIdentityPools/github-actions-pool/attribute.environment/sbx}"; more;;
   *"service-accounts get-iam-policy"*catvox-backend-sa*)
-     printf '%s\n' "${MOCK_BACKEND_SAU-serviceAccount:123456-compute@developer.gserviceaccount.com}";;
+     printf '%s\n' "${MOCK_BACKEND_SAU-serviceAccount:123456-compute@developer.gserviceaccount.com}"; more;;
   *"buckets get-iam-policy"*)
      # As in gcloud 592.0.0, this command takes no list flags: --filter is an
      # argument error (exit 2). The message is gcloud's own.
@@ -91,8 +93,8 @@ case "$args" in
 JSON
      fi;;
   *"get-iam-policy"*"-compute@developer"*) printf '%s\n' "${MOCK_COMPUTE_ROLES-roles/artifactregistry.writer
-roles/logging.logWriter}";;
-  *"get-iam-policy"*) printf '%s\n' "${MOCK_ROLES:-}";;
+roles/logging.logWriter}"; more;;
+  *"get-iam-policy"*) printf '%s\n' "${MOCK_ROLES:-}"; more;;
   *"artifacts repositories describe"*)
      # As on a deployed project: gcf-artifacts holds the Functions build images
      # and carries the cleanup policy (MOCK_NO_ARTIFACT removes it,
@@ -189,10 +191,12 @@ if run MOCK_ROLES="$ROLES_NO_CF" >"$SANDBOX/out2" 2>&1; then fail "S2 expected f
 grep -q "roles/cloudfunctions.admin" "$SANDBOX/out2" || fail "S2 should name the missing role"
 ok "missing cloudfunctions.admin fails with the role named"
 
-# 3. WIF provider not scoped to this environment -> fail.
-if run MOCK_WIF_COND="assertion.repository == 'kathelix/catvox'" >"$SANDBOX/out3" 2>&1; then fail "S3 expected failure"; fi
-grep -q "not scoped to environment" "$SANDBOX/out3" || fail "S3 should report scoping failure"
-ok "WIF provider not env-scoped fails"
+# 3. WIF provider scoped to only one of this environment and this repo -> fail.
+for cond in "assertion.repository == 'kathelix/catvox'" "assertion.environment == 'sbx'"; do
+  if run MOCK_WIF_COND="$cond" >"$SANDBOX/out3" 2>&1; then fail "S3 expected failure for $cond"; fi
+  grep -q "not scoped to environment" "$SANDBOX/out3" || fail "S3 should report scoping failure for $cond"
+done
+ok "WIF provider not scoped to both the environment and the repo fails"
 
 # 4. WIF pool soft-deleted -> fail with undelete hint.
 if run MOCK_WIF_STATE=DELETED >"$SANDBOX/out4" 2>&1; then fail "S4 expected failure"; fi
@@ -302,5 +306,15 @@ run MOCK_ARTIFACT_POLICY= >"$SANDBOX/out19" 2>&1 || fail "S19 a missing cleanup 
 grep -qF "WARN: gcf-artifacts has no cleanup policy — set it with: firebase functions:artifacts:setpolicy --project proj --location us-central1 --days 7 --non-interactive --force" "$SANDBOX/out19" \
   || fail "S19 expected a missing-policy WARN with the setpolicy command: $(cat "$SANDBOX/out19")"
 ok "gcf-artifacts without a cleanup policy is WARN-only and names the fix"
+
+# 20. Regression: every item is present and listed first, then ~1 MB more. The old
+# `printf "$list" | grep -q` stopped reading at the match, printf died of
+# SIGPIPE, and pipefail turned the hit into a miss: the doctor reported enabled
+# APIs, granted roles and the WIF scoping as missing. A short list lost the same
+# race now and then; more than any pipe buffer holds loses it every time.
+awk 'BEGIN { for (i = 0; i < 20000; i++) printf "unrelated-line-%d-that-matches-none-of-the-checks\n", i }' > "$SANDBOX/more-lines"
+run MOCK_MORE_LINES="$SANDBOX/more-lines" >"$SANDBOX/out20" 2>&1 || fail "S20 items listed first in a long answer should be found: $(cat "$SANDBOX/out20")"
+grep -qF "Summary for sbx: 0 problem(s), 0 warning(s)." "$SANDBOX/out20" || fail "S20 expected no warnings: $(cat "$SANDBOX/out20")"
+ok "items listed first in a long answer are found (no SIGPIPE false miss)"
 
 echo "PASS ($pass cases)"

@@ -158,7 +158,18 @@ Pick explicit values before running the script:
 
 ## Automated Creation
 
-From the repository root:
+First create `config/environments/<env>.xcconfig` from the mapping in
+[Committed Environment Config](#committed-environment-config), with
+`replace-with-*` for the values that do not exist yet. Four keys must already be
+real, because the script refuses to run when they are missing or differ from the
+values passed to it:
+
+- `CATVOX_ENVIRONMENT`
+- `CATVOX_ENVIRONMENT_PROTECTED`
+- `CATVOX_PROJECT_ID`
+- `CATVOX_TF_STATE_BUCKET`
+
+Then, from the repository root:
 
 ```bash
 CATVOX_ENVIRONMENT=<env> \
@@ -251,12 +262,16 @@ Two helpers support the steps that follow, both environment-agnostic
   `config/environments/<env>.xcconfig`. It takes them from:
   - the Terraform outputs and the plist (`PHASE=identity`, the default);
   - the deployed Cloud Run hosts (`PHASE=hosts`);
+  - the PostHog Terraform outputs (`PHASE=posthog`);
   - all of the above together (`PHASE=all`).
 
-  Before writing anything, it checks that every Terraform root it reads belongs
-  to this environment. The hosts phase fails on a function that is not deployed,
-  unless `ALLOW_MISSING_HOSTS=1`. It edits the working tree only; you review and
-  commit.
+  Before writing anything, it checks that the xcconfig, the project ID, the
+  region, and every Terraform root it reads belong to this environment, and that
+  the plist is for the Firebase app in the Terraform state. This also holds after
+  an environment moves to a new project under the same name: it refuses the old
+  project's state and plist. The hosts phase fails on a function that is not
+  deployed, unless `ALLOW_MISSING_HOSTS=1`. It edits the working tree only; you
+  review and commit.
 
 ## GitHub Environment Secrets
 
@@ -344,12 +359,48 @@ trust model is specified in the Environment Model section of `docs/TRD.md`
 Environment Model section of `docs/TRD.md` (ADR-0025).
 
 **Environment security tier (`CATVOX_ENVIRONMENT_PROTECTED`).** `true` for protected
-environments, `false` for mutable. `make ios-validate-env-config-structure` (via
+environments, `false` for mutable. Set it before the first `make environment-create`:
+that script, `make environment-destroy`, and every `make` target that initializes, plans,
+applies, imports into, or destroys a Terraform root refuse an environment that does not
+assign it exactly once. A value exported
+in the shell never overrides the file; one that contradicts it is refused. The tier
+covers only the `CATVOX_ENVIRONMENT`, `CATVOX_PROJECT_ID`, and `CATVOX_TF_STATE_BUCKET`
+in the same file, so a run that would use any other is refused too. Terraform also
+refuses an App Check debug token on a protected environment. `make ios-validate-env-config-structure` (via
 `scripts/validate-environment-config.mjs`) enforces the protected invariants; the
 full mutable-vs-protected difference table is in the Environment Model section of
 `docs/TRD.md` (ADR-0026). Validation and smoke are environment-agnostic — run them
 with `CATVOX_ENVIRONMENT=<env>`; only the CI/CD promotion pipeline names
 environments literally.
+
+**Switching environments on one machine.** Each Terraform root keeps the backend of its
+last `init`, and `make smoke` runs one in the core root. These targets do not run `init`
+themselves, so they are refused while the root is initialized for another environment:
+
+- `terraform-ci-plan`, `terraform-ci-apply`, and `terraform-import`;
+- `terraform-output-firebase-plist` and `ios-validate-env-config-drift`;
+- `posthog-terraform-ci-plan` and `posthog-terraform-ci-apply`;
+- `environment-write-config`, except for `PHASE=hosts`, which reads no Terraform state.
+
+Run `make terraform-init CATVOX_ENVIRONMENT=<env>` (or `make posthog-terraform-init`)
+first. The plain plan, apply, and destroy targets run their own `init`. The same goes for
+one environment after its project ID and state bucket change in the xcconfig: until the
+next `init`, both roots still point at the old bucket.
+
+If `environment-write-config` reports that the state itself names another environment,
+stop, and do not apply. The bucket and prefix are right by then, so an apply would act on
+the resources in a misplaced or outdated state. List them with
+`terraform -chdir=terraform/<root> state list`, find out whose they are, and restore or
+reconcile the right state before you retry. The state bucket keeps earlier versions.
+
+Work on two environments at the same time only from separate checkouts. In one checkout,
+an `init` for the second changes the backend under the first. `terraform-apply` and
+`posthog-terraform-apply` check for that again after their plan and stop, but no check
+can cover the instant before Terraform reads the backend itself.
+
+If you set `TF_DATA_DIR` to an absolute path, use a different one for each root in each
+checkout. Otherwise they share one backend record, and a root is refused until its own
+`init` has run last.
 
 ## Conditional Apple Developer Bundle Setup
 
@@ -483,7 +534,8 @@ is skipped, and a resource absent from the project is left for apply to create
 (so a brand-new environment is a no-op). It imports nothing destructive — it only
 records existing resources in state — but it does write to remote state, so it
 runs as part of provisioning rather than a pure read-only preview. A failed
-`terraform state list` stops the import step before any import.
+`terraform state list`, or a core root initialized for another environment, stops the
+import step before any import.
 
 App Check singleton configs (`google_firebase_app_check_app_attest_config`,
 `google_firebase_app_check_service_config`) are intentionally not imported: they
@@ -526,6 +578,9 @@ GCP-admin credentials.
   Firebase app and Firestore.
 - **Why not CI:** the CI service account has no `workloadIdentityPoolAdmin`
   (see `docs/CI_BOOTSTRAP.md`).
+- **The xcconfig comes first.** `config/environments/$ENV.xcconfig` must already
+  name this environment, its tier, its project ID, and its state bucket (see
+  Automated Creation).
 - **Leave PostHog and Functions off** here; steps 3 and 4 do them.
 - **The run is expected to stop** right after the apply on a brand-new
   environment. The plist export validates the new plist against the xcconfig,
@@ -575,7 +630,10 @@ the app ID and the key's *ID*, not its value.
 1. `make environment-write-config` reads the Terraform outputs and the plist
    from step 1, and writes these values into `config/environments/$ENV.xcconfig`.
    Nothing is copied by hand, and each value is read through a clean capture,
-   which avoids the trailing-`%` paste trap of `terraform output -raw`.
+   which avoids the trailing-`%` paste trap of `terraform output -raw`. It
+   refuses a plist for another Firebase app, such as one left over from the
+   environment's previous project; run `make terraform-output-firebase-plist`
+   again in that case.
 2. With the identity values in place, re-exporting the plist validates.
 
 ```bash
@@ -727,6 +785,22 @@ script-created Terraform-state and Cloud Functions source buckets, and the
 GitHub Environment. Deleting the whole project and rotating to a fresh one for a
 new create/destroy cycle is a separate capability (#111).
 
+First clear two variables. If either is set in your shell, the teardown uses it instead
+of its normal value, and `docs/CUTOVER_AND_ROLLBACK.md` has you export the first:
+
+```bash
+unset CATVOX_FUNCTION_REGION GITHUB_REPO
+```
+
+The teardown does not check that either value is the right one. With a wrong one it
+acts on the wrong target, leaves this environment's own behind, and still reports
+success:
+
+- **Another repository you can see:** it deletes that repository's `<env>` GitHub
+  Environment and its secrets, if there is one and you may administer it (#210).
+- **A wrong region:** it deletes the project's Cloud Functions sources bucket for that
+  region, if there is one.
+
 Environment-agnostic and config-gated:
 
 | Tier | Command |
@@ -736,7 +810,21 @@ Environment-agnostic and config-gated:
 
 Without `CONFIRM=destroy` it refuses; a protected environment additionally
 refuses unless `ALLOW_PROTECTED_DESTROY` exactly equals the environment name, so
-a protected environment is safe by construction.
+a protected environment is safe by construction. An environment whose tier is not
+certain is refused too, before anything is deleted, and so is a project ID or state
+bucket that is not the one in the environment's xcconfig. `make terraform-destroy` and
+`make posthog-terraform-destroy`, which destroy one Terraform root each, apply the same
+gate.
+
+It also stops before the first change if something a later step relies on is missing:
+
+- `CATVOX_FUNCTION_REGION` is not set, or `gcloud` cannot give the project number. The
+  Cloud Functions sources bucket is named after both.
+- `gh` cannot list the environments of the repository (`GITHUB_REPO`, by default
+  `kathelix/catvox`). A repository that does not exist gives the same 404 as an
+  environment that is already gone.
+
+The output shows the error from `gcloud` or `gh`. Fix the cause and re-run.
 
 What it does, in order (the order is load-bearing):
 

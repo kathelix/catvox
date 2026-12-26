@@ -77,11 +77,13 @@ done
 chmod +x "$SANDBOX/bin/gh" "$SANDBOX/bin/make" "$SANDBOX/bin/terraform" "$SANDBOX/bin/gcloud"
 
 PATH_HERMETIC="$SANDBOX/bin:/usr/bin:/bin"
+IDENTITY=(CATVOX_ENVIRONMENT=sbx CATVOX_PROJECT_ID=sbx-project CATVOX_TF_STATE_BUCKET=catvox-tf-state-sbx-project)
 
 fixture() {
   CFG="$SANDBOX/$1.xcconfig"
   cat > "$CFG" <<'EOF'
 CATVOX_PROJECT_ID = sbx-project
+CATVOX_TF_STATE_BUCKET = catvox-tf-state-sbx-project
 CATVOX_ENVIRONMENT = sbx
 CATVOX_ENVIRONMENT_PROTECTED = false
 CATVOX_GCP_WIF_GITHUB_REF =
@@ -96,7 +98,7 @@ fixture happy
 GH_LOG="$SANDBOX/gh1"; MAKE_LOG="$SANDBOX/make1"; : > "$GH_LOG"; : > "$MAKE_LOG"
 env -i PATH="$PATH_HERMETIC" GH_LOG="$GH_LOG" MAKE_LOG="$MAKE_LOG" GITHUB_REPO=kathelix/catvox \
   MOCK_READBACK_REVIEWERS= MOCK_READBACK_BRANCHES= POSTHOG_API_KEY=phx_test_key \
-  CATVOX_ENVIRONMENT=sbx CATVOX_ENV_CONFIG="$CFG" \
+  "${IDENTITY[@]}" CATVOX_ENV_CONFIG="$CFG" \
   bash "$SCRIPT" >/dev/null 2>&1 || fail "S1 provision run errored"
 grep -Fxq 'PUT {"reviewers":null,"deployment_branch_policy":null}' "$GH_LOG" \
   || fail "S1 expected GitHub Environment PUT"
@@ -114,11 +116,40 @@ ok "provision stores secret, applies PostHog Terraform, and writes config"
 fixture nokey
 GH_LOG="$SANDBOX/gh2"; MAKE_LOG="$SANDBOX/make2"; : > "$GH_LOG"; : > "$MAKE_LOG"
 if env -i PATH="$PATH_HERMETIC" GH_LOG="$GH_LOG" MAKE_LOG="$MAKE_LOG" GITHUB_REPO=kathelix/catvox \
-   CATVOX_ENVIRONMENT=sbx CATVOX_ENV_CONFIG="$CFG" \
+   "${IDENTITY[@]}" CATVOX_ENV_CONFIG="$CFG" \
    bash "$SCRIPT" >/dev/null 2>&1; then
   fail "S2 expected missing key failure"
 fi
 [[ ! -s "$GH_LOG" && ! -s "$MAKE_LOG" ]] || fail "S2 should not call gh/make when key is missing"
 ok "missing key fails before side effects in non-interactive mode"
+
+# 3. Two tier assignments -> refuse before configuring the GitHub Environment.
+# The last one used to win, so "true then false" removed a protected
+# environment's reviewers.
+fixture ambiguous
+echo "CATVOX_ENVIRONMENT_PROTECTED = true" >> "$CFG"
+GH_LOG="$SANDBOX/gh3"; MAKE_LOG="$SANDBOX/make3"; : > "$GH_LOG"; : > "$MAKE_LOG"
+if env -i PATH="$PATH_HERMETIC" GH_LOG="$GH_LOG" MAKE_LOG="$MAKE_LOG" GITHUB_REPO=kathelix/catvox \
+   POSTHOG_API_KEY=phx_test_key "${IDENTITY[@]}" CATVOX_ENV_CONFIG="$CFG" \
+   bash "$SCRIPT" >"$SANDBOX/o3" 2>&1; then
+  fail "S3 expected refusal of two tier assignments"
+fi
+grep -qF "security tier ambiguous" "$SANDBOX/o3" || fail "S3 should explain: $(cat "$SANDBOX/o3")"
+[[ ! -s "$GH_LOG" && ! -s "$MAKE_LOG" ]] || fail "S3 should not call gh/make"
+ok "an ambiguous tier fails before the GitHub Environment is configured"
+
+# 4. A config that belongs to another environment -> refuse: its "false" would
+# remove the reviewers of the environment named on the command line.
+fixture mismatch
+sed -i.bak 's/^CATVOX_ENVIRONMENT = .*/CATVOX_ENVIRONMENT = other/' "$CFG"
+GH_LOG="$SANDBOX/gh4"; MAKE_LOG="$SANDBOX/make4"; : > "$GH_LOG"; : > "$MAKE_LOG"
+if env -i PATH="$PATH_HERMETIC" GH_LOG="$GH_LOG" MAKE_LOG="$MAKE_LOG" GITHUB_REPO=kathelix/catvox \
+   POSTHOG_API_KEY=phx_test_key "${IDENTITY[@]}" CATVOX_ENV_CONFIG="$CFG" \
+   bash "$SCRIPT" >"$SANDBOX/o4" 2>&1; then
+  fail "S4 expected refusal of another environment's config"
+fi
+grep -qF "CATVOX_ENVIRONMENT is 'sbx' for this run, but 'other'" "$SANDBOX/o4" || fail "S4 should explain: $(cat "$SANDBOX/o4")"
+[[ ! -s "$GH_LOG" && ! -s "$MAKE_LOG" ]] || fail "S4 should not call gh/make"
+ok "another environment's config fails before the GitHub Environment is configured"
 
 echo "PASS ($pass cases)"

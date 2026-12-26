@@ -10,7 +10,7 @@ It should stay concise and remain aligned with `docs/TRD.md`, which holds the de
 For formal architecture decisions, see `docs/adr/README.md` and the ADR files under `docs/adr/`.
 
 ## 1. Project Context & Vision
-CatVox AI is a premium iOS application and brand ambassador for Kathelix Ltd. It uses multimodal AI (Gemini 2.5 Flash) to interpret short cat video clips, providing behavioral analysis and a humorous "inner monologue" translation based on specific feline personas.
+CatVox AI is a premium iOS application and brand ambassador for Kathelix Ltd. It uses multimodal AI (Gemini 3.8 Flash) to interpret short cat video clips, providing behavioral analysis and a humorous "inner monologue" translation based on specific feline personas.
 
 The MVP supports two local input sources:
 1. recording a new clip in-app, with the ability to stop early once a brief minimum capture threshold is reached
@@ -48,7 +48,7 @@ The MVP also supports on-demand creation of a funny shareable result video deriv
 * **Monetization:** A freemium model with server-enforced daily usage limits and a StoreKit 2-based Pro tier for unlimited use.
 
 ## 4. Key Design Decisions
-* **Multimodal Engine:** Selected Gemini 2.5 Flash for its ability to process video and audio simultaneously via GCS-hosted media, reducing mobile device memory overhead.
+* **Multimodal Engine:** Selected Gemini 3.8 Flash for its ability to process video and audio simultaneously via GCS-hosted media, reducing mobile device memory overhead. It was chosen over the other Flash models by a comparison on real cat clips, and it runs on Vertex AI's US multi-region. See ADR-0032.
 * **Video Pipeline:** The MVP accepts validated local videos from either in-app recording or Photos selection. In-app recording captures up to 10 seconds, with support for early user stop after a short minimum threshold, followed by a lightweight `Retake` / `Use This Clip` review step before upload. Native HEVC (.mov) at 1080p remains the preferred capture path for in-app recording, with silent fallback to H.264 on devices that do not support HEVC. Client-side transcoding is intentionally out of scope for MVP.
 * **Scan Memory Model:** A completed scan is conceptually a durable bundle of the original clip and the structured AI interpretation. This bundled record is the canonical unit of local history.
 * **MVP Input Rules:** Submitted videos must already satisfy MVP limits before upload: maximum 10 seconds duration, maximum 100 MB file size, supported codec/container, and no ProRes input. 4K input is temporarily accepted for simplicity.
