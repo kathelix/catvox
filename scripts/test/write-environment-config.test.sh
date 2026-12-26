@@ -48,7 +48,9 @@ done
 # root (the basename of -chdir: core or posthog). Trailing whitespace is
 # intentional — clean_token must strip it (the `%`/newline trap). MOCK_STATE_BUCKET
 # and MOCK_POSTHOG_ENV are what a state copied from another environment says about
-# itself; MOCK_NO_STATE_OUTPUT an unreadable state output. MOCK_SWITCHED=<file> is
+# itself; MOCK_NO_STATE_OUTPUT an unreadable state output. MOCK_BLANK lists outputs
+# that are blank; "all" is a state with no outputs at all, for which the real one
+# prints nothing and exits 0 (Terraform 1.17.3). MOCK_SWITCHED=<file> is
 # an `init` for another environment during the run, right after the first read; the
 # file holds the record that it leaves.
 cat > "$BIN/terraform" <<'SH'
@@ -61,6 +63,10 @@ for a in "$@"; do
   [[ "$prev" == "-raw" ]] && name="$a"
   prev="$a"
 done
+case " ${MOCK_BLANK:-} " in
+  *" all "*) exit 0 ;;
+  *" ${name} "*) printf ' '; exit 0 ;;
+esac
 case "$root:$name" in
   core:terraform_state_bucket_name)
     [[ -n "${MOCK_NO_STATE_OUTPUT:-}" ]] && exit 1
@@ -324,20 +330,31 @@ fi
 assert_refused_unread S13 "CATVOX_TF_STATE_BUCKET is not set in ${CFG}"
 ok "identity refuses when the xcconfig names no state bucket"
 
-# 14. The output that names the environment cannot be read (nothing applied yet, or
-# a state without the output, which can be anyone's) -> refuse, and advise an apply
-# only for a root that was never applied.
+# 14. The output that names the environment cannot be read, or is blank (nothing
+# applied yet, or a state without the output, which can be anyone's) -> refuse, and
+# say to look at what the state tracks before any apply: resources are imported before
+# the first one. A blank name used to read as another environment's, so a first-time
+# operator was told to restore a state.
 for phase in identity posthog; do
-  fixture "nostateoutput-$phase"
-  if [[ "$phase" == identity ]]; then root=core; else root=posthog; fi
-  if run "$phase" MOCK_NO_STATE_OUTPUT=1 >/dev/null 2>"$SANDBOX/err"; then
-    fail "S14 $phase expected refusal when the state does not name its environment"
-  fi
-  assert_refused_untouched "S14 $phase" "Could not confirm terraform/${root} is initialised for sbx."
-  assert_refused_untouched "S14 $phase" "If terraform/${root} was never applied for sbx"
-  assert_refused_untouched "S14 $phase" "check that they are sbx's before any apply"
+  if [[ "$phase" == identity ]]; then root=core; name=terraform_state_bucket_name; else root=posthog; name=environment_name; fi
+  for state in MOCK_NO_STATE_OUTPUT=1 MOCK_BLANK=all "MOCK_BLANK=$name"; do
+    fixture "nostateoutput-$phase"
+    if run "$phase" "$state" >/dev/null 2>"$SANDBOX/err"; then
+      fail "S14 $phase, $state: expected refusal when the state does not name its environment"
+    fi
+    assert_refused_untouched "S14 $phase, $state" "Could not confirm terraform/${root} is initialised for sbx."
+    [[ "$(<"$SANDBOX/err")" == *"Do not apply yet"*"terraform -chdir=terraform/${root} state list"*"Stop if one is not"*"If all are, apply terraform/${root}."*"apply terraform/${root} if it was never applied for sbx"* ]] ||
+      fail "S14 $phase, $state: the check must come before any apply: $(cat "$SANDBOX/err")"
+    if grep -q "misplaced" "$SANDBOX/err"; then fail "S14 $phase, $state: calls the state misplaced: $(cat "$SANDBOX/err")"; fi
+  done
 done
-ok "identity and posthog refuse when the state's own name cannot be read"
+# The state names this environment, but a value to write is blank -> never written.
+for blank in identity:ci_service_account_email posthog:project_api_token; do
+  fixture blankvalue
+  if run "${blank%%:*}" "MOCK_BLANK=${blank#*:}" >/dev/null 2>"$SANDBOX/err"; then fail "S14 expected refusal of a blank ${blank#*:}"; fi
+  assert_refused_untouched S14 "Terraform output '${blank#*:}'"
+done
+ok "a state without its own name, or with a blank value, is refused with the right advice"
 
 # 15. This environment's PostHog state names another one -> refuse, until the right
 # state is back.
@@ -498,5 +515,59 @@ fixture noproject
 if run hosts CATVOX_PROJECT_ID= >/dev/null 2>"$SANDBOX/err"; then fail "S25 expected refusal without CATVOX_PROJECT_ID"; fi
 assert_refused_unread S25 "CATVOX_PROJECT_ID is required"
 ok "a run without a project ID is refused"
+
+# 26. The xcconfig assigns a key twice, or under a condition -> refuse before anything
+# is written. Only the first line used to be updated, and make reads the first while
+# the smoke validator reads the last. The keys come from the script itself, so a new
+# one that is not checked fails here.
+keys="$(grep -oE 'set_xcconfig_value CATVOX_[A-Z_]+' "$SCRIPT" | sort -u)"
+[[ "$(wc -l <<<"$keys")" -ge 8 ]] || fail "S26 found too few keys in the script: ${keys}"
+while read -r _ key; do
+  case "$key" in *_HOST) phase=hosts ;; *_POSTHOG_*) phase=posthog ;; *) phase=identity ;; esac
+  for line in "$key = old-value" "${key}[config=Release] = old-value" $'\f'"$key = old-value"; do
+    fixture duplicate
+    echo "$line" >> "$CFG"; cp "$CFG" "$CFG.before"
+    for p in "$phase" all; do
+      if run "$p" >/dev/null 2>"$SANDBOX/err"; then fail "S26 $p expected refusal of a second line: $line"; fi
+      assert_refused_untouched "S26 $p" "${key} must be assigned once at most, on a plain 'KEY = value' line, in ${CFG}"
+    done
+  done
+done <<<"$keys"
+# One line, but conditional: the plain line added next to it would be a second one.
+fixture conditional
+sed -i.bak 's/^CATVOX_ANALYSE_VIDEO_HOST = /CATVOX_ANALYSE_VIDEO_HOST[config=Release] = /' "$CFG"; cp "$CFG" "$CFG.before"
+if run hosts >/dev/null 2>"$SANDBOX/err"; then fail "S26 expected refusal of a conditional key"; fi
+assert_refused_untouched S26 "CATVOX_ANALYSE_VIDEO_HOST must be assigned once at most, on a plain"
+# One line, but behind a vertical tab, which Xcode skips and make does not: the same.
+fixture verticaltab
+sed -i.bak $'s/^CATVOX_ANALYSE_VIDEO_HOST = /\v&/' "$CFG"; cp "$CFG" "$CFG.before"
+if run hosts >/dev/null 2>"$SANDBOX/err"; then fail "S26 expected refusal of a key behind a vertical tab"; fi
+assert_refused_untouched S26 "CATVOX_ANALYSE_VIDEO_HOST must be assigned once at most, on a plain"
+# Xcode starts a new line at a carriage return, U+2028, and U+2029; make and this script
+# do not. So a second host used to get through, also behind another value or a comment.
+for break in $'\r' $'\342\200\250' $'\342\200\251'; do
+  for before in "" "OTHER = 1" "// note"; do
+    for p in hosts all; do
+      fixture xcodebreak
+      echo "${before}${break}CATVOX_ANALYSE_VIDEO_HOST = old.example" >> "$CFG"; cp "$CFG" "$CFG.before"
+      if run "$p" >/dev/null 2>"$SANDBOX/err"; then fail "S26 $p expected refusal of a line break after '$before'"; fi
+      assert_refused_unread "S26 $p" "${CFG} has a line break that only Xcode sees in line 14 "
+    done
+  done
+done
+# Windows line ends are fine: every reader drops a carriage return at the end of a line.
+fixture crlf
+awk '{ printf "%s\r\n", $0 }' "$CFG.before" > "$CFG"
+run all >/dev/null 2>"$SANDBOX/err" || fail "S26 refused Windows line ends: $(cat "$SANDBOX/err")"
+[[ "$(val CATVOX_ANALYSE_VIDEO_HOST)" == "analysevideo-abc-uc.a.run.app" ]] || fail "S26 CRLF analyse host: [$(val CATVOX_ANALYSE_VIDEO_HOST)]"
+[[ "$(grep -c . "$CFG")" == "$(grep -c . "$CFG.before")" ]] || fail "S26 CRLF: a key was added instead of updated: $(cat "$CFG")"
+# Another phase's key is not this run's concern, and a comment or a reference in
+# another key's value is no assignment.
+fixture otherduplicate
+printf '%s\n' "CATVOX_POSTHOG_PROJECT_ID = old-value" "// CATVOX_ANALYSE_VIDEO_HOST = old-value" \
+  "OTHER = \$(CATVOX_ANALYSE_VIDEO_HOST)" "CATVOX_ANALYSE_VIDEO_HOST_NOTE = x" >> "$CFG"
+run hosts >/dev/null 2>"$SANDBOX/err" || fail "S26 refused a duplicate that hosts does not write: $(cat "$SANDBOX/err")"
+[[ "$(val CATVOX_ANALYSE_VIDEO_HOST)" == "analysevideo-abc-uc.a.run.app" ]] || fail "S26 analyse host: [$(val CATVOX_ANALYSE_VIDEO_HOST)]"
+ok "a key that make and Xcode would read differently is refused before anything is written"
 
 echo "PASS ($pass cases)"
