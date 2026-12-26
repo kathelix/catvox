@@ -7,8 +7,8 @@
 //   - the four roles are defined
 //   - every topic file is linked from AI_INSTRUCTIONS.md, and every relative link
 //     and heading anchor in these files works
-//   - these files contain no HTML comment and no link form that this small reader
-//     can't check, so nothing can pass by being hidden from it
+//   - these files use only the Markdown forms that the small reader below knows,
+//     so nothing passes because the reader misread it
 //   - .codex/AGENTS.md exists, because tools/ai-loop stops without it
 //
 // Usage: node scripts/check-ai-instructions.mjs [repository root]
@@ -26,35 +26,61 @@ export const TOTAL_LIMIT_BYTES = 128 * 1024;
 
 const HOW_TO_SHRINK = 'Merge, shorten or delete rules; do not raise the limit.';
 
-// Blanks fenced blocks, so that a `#` comment in one is not read as a heading.
-function withoutFences(markdown) {
-  let fence = null;
-  return markdown
-    .split('\n')
-    .map((line) => {
-      const marker = line.match(/^\s*(`{3,}|~{3,})/)?.[1];
-      if (fence) {
-        if (marker && marker[0] === fence[0] && marker.length >= fence.length) fence = null;
-        return '';
-      }
-      if (marker) {
-        fence = marker;
-        return '';
-      }
-      return line;
-    })
-    .join('\n');
+// Stands in for a code span, which a link may have in its label but not in its target.
+const CODE = '\u0001';
+
+// A complete inline link: `[label](target)` or `[label](target "title")`. Not an image.
+const LINK = /(?<!!)\[[^[\]\\`<]+\]\(([^\s()<>[\]\\`\u0001]+)(?: "[^"\\`<\u0001]*")?\)/g;
+
+// Why a line outside a fenced block can't be read, or null. Each of these can
+// hide a link or a heading, or make plain text look like one.
+function unreadable(line, text) {
+  if (/^[\s>*+\-\d.)]*?(?: {4}|\t)/.test(line)) return 'is indented like a code block. Use a fenced block or less indentation';
+  if (/`{3}|~{3}/.test(text)) return 'has a fenced block that does not start at the left margin. Move it there';
+  if (/<[!?/a-z]/i.test(text)) return 'has HTML or an HTML comment. Use plain Markdown';
+  if (/[\\`]/.test(text)) return 'has a backslash or an unclosed ` outside code. Put it in a code span';
+  if (/[[\]]/.test(text)) return 'has a bracket that is not part of a complete link. Write [text](target), or use a code span';
+  return null;
 }
 
-function headings(markdown) {
-  return [...withoutFences(markdown).matchAll(/^#{1,6}\s+(.+?)\s*#*\s*$/gm)].map((m) => m[1]);
+// Reads the few Markdown forms that these files may use: headings, fenced
+// blocks, code spans on one line, task boxes and complete inline links. Any
+// other line that could be misread is reported in `problems`, not guessed at.
+export function readMarkdown(markdown) {
+  const headings = [];
+  const targets = [];
+  const problems = [];
+  let fence = null;
+  markdown.split(/\r\n?|\n/).forEach((line, index) => {
+    if (fence) {
+      const end = line.match(/^ {0,3}(`{3,}|~{3,})[ \t]*$/)?.[1];
+      if (end && end[0] === fence[0] && end.length >= fence.length) fence = null;
+      return;
+    }
+    fence = line.match(/^(`{3,}(?!.*`)|~{3,})/)?.[1] ?? null;
+    if (fence || line.trim() === '') return;
+
+    const heading = line.match(/^#{1,6}[ \t]+(\S.*?)(?:[ \t]+#+)?[ \t]*$/)?.[1];
+    if (heading) headings.push(heading);
+
+    const text = line
+      .replace(/(`+)(?!`)(?:.*?[^`])\1(?!`)|`+|\\/g, (match, run) => (run ? CODE : match))
+      .replace(LINK, (_, target) => {
+        targets.push(target);
+        return 'link';
+      })
+      .replace(/^(\s*(?:[-*+]|\d+\.) )\[[ xX]\] /, '$1');
+    const reason = unreadable(line, text);
+    if (reason) problems.push(`line ${index + 1} ${reason}.`);
+  });
+  return { headings, targets, problems };
 }
 
 // The anchors GitHub gives to headings, with -1, -2… for repeated ones.
 export function anchors(markdown) {
   const seen = new Map();
   return new Set(
-    headings(markdown).map((heading) => {
+    readMarkdown(markdown).headings.map((heading) => {
       const slug = heading
         .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
         .toLowerCase()
@@ -65,34 +91,6 @@ export function anchors(markdown) {
       return count === 0 ? slug : `${slug}-${count}`;
     })
   );
-}
-
-function withoutCode(markdown) {
-  return withoutFences(markdown).replace(/(`+)(?!`)[^\n]*?(?<!`)\1(?!`)/g, '');
-}
-
-// An inline link's `](target)` or `](target "title")`.
-const INLINE_LINK = /\]\(\s*(?:<([^<>\n]+)>|([^\s()<>]+))(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\s*\)/y;
-
-// Reads the inline links, and names every form it can't read instead of
-// skipping it. (markdownlint already refuses raw HTML such as `<a href>`.)
-function readLinks(markdown) {
-  const text = withoutCode(markdown);
-  const targets = [];
-  const unsupported = [];
-  if (text.includes('<!--')) {
-    unsupported.push('has an HTML comment, which hides text from readers but not from every agent. Remove it.');
-  }
-  for (const [, label] of text.matchAll(/^\s*\[([^\]\n]+)\]:/gm)) {
-    unsupported.push(`defines the reference link [${label}]. Write the link inline: [text](target).`);
-  }
-  for (const { index } of text.matchAll(/\]\(/g)) {
-    INLINE_LINK.lastIndex = index;
-    const match = INLINE_LINK.exec(text);
-    if (match) targets.push(match[1] ?? match[2]);
-    else unsupported.push(`has a link that this check can't read: ${text.slice(index, index + 60).split('\n')[0]}`);
-  }
-  return { targets, unsupported };
 }
 
 // Returns a list of problems; an empty list means everything is fine.
@@ -139,7 +137,7 @@ export function checkAiInstructions(root) {
   }
 
   const core = readFileSync(corePath, 'utf8');
-  const coreHeadings = headings(core);
+  const coreHeadings = readMarkdown(core).headings;
   for (const role of ROLES) {
     if (!coreHeadings.includes(role)) problems.push(`${CORE_FILE} has no "${role}" heading.`);
   }
@@ -147,11 +145,13 @@ export function checkAiInstructions(root) {
   const linkedFromCore = new Set();
   for (const path of [corePath, ...topicFiles]) {
     const name = relative(root, path);
-    const { targets, unsupported } = readLinks(readFileSync(path, 'utf8'));
-    for (const reason of unsupported) problems.push(`${name} ${reason}`);
+    const { targets, problems: unread } = readMarkdown(readFileSync(path, 'utf8'));
+    problems.push(...unread.map((problem) => `${name} ${problem}`));
     for (const link of targets) {
       if (/^[a-z][a-z0-9+.-]*:/i.test(link)) continue;
-      const [file, anchor] = link.split('#');
+      const hash = link.indexOf('#');
+      const file = hash < 0 ? link : link.slice(0, hash);
+      const anchor = hash < 0 ? '' : link.slice(hash + 1);
       const target = file ? resolve(dirname(path), decodeURIComponent(file)) : path;
       if (path === corePath) linkedFromCore.add(target);
       if (!existsSync(target)) {

@@ -258,7 +258,7 @@ The loop's setup and commands are in `tools/ai-loop/README.md`; clone with `--re
 
 - `AI_INSTRUCTIONS.md` stays under **32 KB** (32,768 bytes). By default Codex silently drops everything beyond that.
 - This file and `docs/ai-instructions/*.md` together stay under **128 KB** (131,072 bytes).
-- `node scripts/check-ai-instructions.mjs` checks both limits, the two symlinks, the four roles and every link. It refuses HTML comments and reference-style links, so write links inline. The Markdown workflow runs it on each PR.
+- `node scripts/check-ai-instructions.mjs` checks both limits, the two symlinks, the four roles and every link. It accepts only plain Markdown: write links as `[text](target)`, and put brackets, backslashes and HTML in code. The Markdown workflow runs it on each PR.
 - When you hit a limit, merge, shorten or delete rules. Never raise a limit to make room; that is Ivan's decision.
 - Say each thing once. If TRD, an ADR or a runbook already covers it, link to it.
 - Write rules that any agent can follow. Put a tool's quirk under [Tool notes](#tool-notes), and only if it can't be said for both.

@@ -141,33 +141,85 @@ test('links with code in their text are checked; code and web links are not', (t
 });
 
 test('a titled link is checked like any other', (t) => {
-  for (const link of ['[x](docs/none.md "More")', "[x](docs/none.md 'More')", '[x](<docs/none.md>)']) {
-    const root = fixture(t, ({ core }) => writeFileSync(core, `${CORE}${link}\n`));
-    assertOnlyProblem(root, /links to docs\/none\.md, which does not exist/);
-  }
-  const good = '[x](docs/ai-instructions/ios.md#build-and-test "More")\n';
+  const bad = fixture(t, ({ core }) => writeFileSync(core, `${CORE}[x](docs/none.md "More")\n`));
+  assertOnlyProblem(bad, /links to docs\/none\.md, which does not exist/);
+  const good = '[`x`](docs/ai-instructions/ios.md#build-and-test "More")\n';
   assert.deepEqual(checkAiInstructions(fixture(t, ({ core }) => writeFileSync(core, CORE + good))), []);
 });
 
-test('link forms that the check cannot read are refused, in the core and in topic files', (t) => {
-  const reference = '[x][ref]\n\n[ref]: docs/ai-instructions/ios.md#none\n';
-  const core = fixture(t, (files) => writeFileSync(files.core, CORE + reference));
-  assertOnlyProblem(core, /AI_INSTRUCTIONS\.md defines the reference link \[ref\]/);
-  const topic = fixture(t, (files) => writeFileSync(files.topic, TOPIC + reference));
-  assertOnlyProblem(topic, /ios\.md defines the reference link \[ref\]/);
-  for (const link of ['[x](none(1).md)', '[x]()', '[x](none.md (More))']) {
-    const root = fixture(t, (files) => writeFileSync(files.core, `${CORE}${link}\n`));
-    assertOnlyProblem(root, /has a link that this check can't read: \]\(/);
+test('everything after the first # is the anchor', (t) => {
+  const link = '[x](docs/ai-instructions/ios.md#build-and-test#none)\n';
+  const root = fixture(t, ({ core }) => writeFileSync(core, CORE + link));
+  assertOnlyProblem(root, /#build-and-test#none, but that heading does not exist/);
+});
+
+test('text that only looks like a link does not count as one', (t) => {
+  const link = '[iOS](docs/ai-instructions/ios.md#build-and-test)';
+  const lookalikes = [
+    link.slice(1),
+    `\\${link}`,
+    link.replace(']', '\\]'),
+    `!${link}`,
+    `\`${link}\``,
+    `<!-- ${link} -->`,
+    `    ${link}`,
+  ];
+  for (const text of lookalikes) {
+    const core = CORE.replace(/^See .*$/m, `\n${text}`);
+    const problems = checkAiInstructions(fixture(t, (files) => writeFileSync(files.core, core)));
+    const hidden = problems.some((p) => /AI_INSTRUCTIONS\.md line \d+ (is|has) /.test(p));
+    const unlinked = problems.some((p) => /ios\.md is not linked/.test(p));
+    assert.ok(hidden || unlinked, `accepted: ${text}`);
   }
 });
 
-test('HTML comments cannot hide a role or a link', (t) => {
+test('Markdown that the check cannot read is refused, in the core and in topic files', (t) => {
+  const lines = {
+    '[x][ref]': /a bracket that is not part of a complete link/,
+    '[ref]: none.md': /a bracket/,
+    '> [ref]: none.md': /a bracket/,
+    '- [`ref`]: none.md': /a bracket/,
+    '[x](none(1).md)': /a bracket/,
+    '[x]()': /a bracket/,
+    '<!-- hidden': /an HTML comment/,
+    '<a href="none.md">x</a>': /has HTML/,
+    '\\[x](none.md)': /a backslash/,
+    'an open ` here': /an unclosed `/,
+    '\t[x](#roles)': /indented like a code block/,
+    '>     [x](#roles)': /indented like a code block/,
+    '1.     [x](#roles)': /indented like a code block/,
+    '> ~~~ [x](#roles)': /a fenced block that does not start at the left margin/,
+    '- item\n  ```\n\n[x](none.md)': /a fenced block that does not start at the left margin/,
+    '[x](`none.md`)': /a bracket/,
+  };
+  for (const [line, reason] of Object.entries(lines)) {
+    for (const name of ['core', 'topic']) {
+      const base = name === 'core' ? CORE : TOPIC;
+      const root = fixture(t, (files) => writeFileSync(files[name], `${base}\n${line}\n`));
+      const problems = checkAiInstructions(root);
+      assert.ok(problems.some((p) => /\.md line \d+ /.test(p) && reason.test(p)), `${name} accepted: ${line}`);
+    }
+  }
+});
+
+test('HTML comments cannot hide a role', (t) => {
   const role = CORE.replace('### Reviewer\n', '<!--\n### Reviewer\n-->\n');
-  assertOnlyProblem(fixture(t, ({ core }) => writeFileSync(core, role)), /has an HTML comment/);
-  const link = CORE.replace(/^See .*$/m, '<!-- $& -->');
-  assertOnlyProblem(fixture(t, ({ core }) => writeFileSync(core, link)), /has an HTML comment/);
-  const code = 'Use `<!-- x -->` or ``a ` <!-- b``.\n\n```html\n<!-- x -->\n[ref]: none.md\n```\n';
-  assert.deepEqual(checkAiInstructions(fixture(t, ({ core }) => writeFileSync(core, CORE + code))), []);
+  assertOnlyProblem(fixture(t, ({ core }) => writeFileSync(core, role)), /line 6 has HTML or an HTML comment/);
+});
+
+test('code, task boxes and fenced blocks may contain anything', (t) => {
+  const text = [
+    '- [ ] open',
+    '- [x] done',
+    'Use `<!-- x -->`, `[ref]: none.md`, `\\` or ``a ` [b``.',
+    '```html',
+    '<!-- x --> [x](none.md) \\',
+    '```js',
+    '[ref]: none.md',
+    '```',
+    '',
+  ].join('\n');
+  assert.deepEqual(checkAiInstructions(fixture(t, ({ core }) => writeFileSync(core, CORE + text))), []);
 });
 
 test('the pointer file that ai-loop needs must stay', (t) => {
