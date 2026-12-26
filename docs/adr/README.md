@@ -50,7 +50,7 @@ Each ADR should usually contain:
 | 0001 | Use Architecture Decision Records | Accepted |
 | 0002 | Use App Attest for Firebase App Check | Accepted |
 | 0003 | Use Firebase Cloud Functions 2nd Gen as Backend Proxy | Accepted |
-| 0004 | Store Terraform Remote State in GCS | Accepted |
+| 0004 | Store Terraform Remote State in GCS | Accepted (updated by ADR-0034) |
 | 0005 | Use Workload Identity Federation for Terraform CI | Accepted (updated by ADR-0024) |
 | 0006 | Split Runtime and CI Service Accounts | Accepted |
 | 0007 | Persistent Anonymous userId via UserDefaults for Quota Enforcement | Accepted |
@@ -79,6 +79,7 @@ Each ADR should usually contain:
 | 0030 | Deploy a New Environment Operator-Locally Before Its Config Lands | Accepted |
 | 0032 | Analyse Clips with Gemini 3.8 Flash on the US Multi-Region | Accepted |
 | 0033 | Keep AI Instructions in One Size-Limited File | Accepted |
+| 0034 | Create the Project and State Bucket in an Operator-Only Terraform Root | Accepted |
 
 ## Workflow
 

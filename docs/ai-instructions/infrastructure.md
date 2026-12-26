@@ -24,7 +24,7 @@ Detail behind the infrastructure rules in [`AI_INSTRUCTIONS.md`](../../AI_INSTRU
 
 - Put as much as possible in Terraform. Use a script, a CLI command or a console step only for what Terraform can't do.
 - `terraform/core` (prefix `catvox/state`) and `terraform/posthog` (prefix `posthog/state`) share a bucket per environment and the CI identity, but never their state (ADR-0020).
-- The state bucket is created outside these roots, because a root can't manage its own backend. #239 proposes a separate root for it.
+- The project, its billing link and the state bucket belong to a third root, `terraform/project`, which only an operator runs (ADR-0034). Until it is built (#239), `make environment-create` creates them.
 - Run `make terraform-plan` and check the remote state before any local apply. `make terraform-apply` needs `CONFIRM=apply`.
 - Defaults in shared modules must be safe for a protected environment. A mutable environment opts in to anything disposable, such as app deletion, debug tokens or relaxed gates.
 - When you draw a boundary between roots, workflows, state or secrets, ask which artifacts ship together for one user-visible change. Splitting by tool can cause more drift than it saves in blast radius (ADR-0020).
