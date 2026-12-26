@@ -18,7 +18,7 @@ const BUNDLE_FIELDS = ["bundleId", "namespace"];
 
 // Match by exact bundle id, never substring: `com.kathelix.catvox` is a prefix
 // of `com.kathelix.catvox.dev`, so a loose match would cross environments
-// (see AGENTS.md § Config / Infrastructure Change Workflow).
+// (see docs/ai-instructions/scripts-and-guards.md).
 export function findIosAppId(jsonText, bundleId) {
   const target = String(bundleId ?? "").trim();
   if (target === "") return "";

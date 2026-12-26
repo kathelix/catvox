@@ -8,7 +8,9 @@
 - Related ADRs: ADR-0028 (Extract ai-loop to a Standalone Repository) — the
   `tools/ai-loop/` controller has since been extracted to its own repository
   (`kathelix/ai-loop`) and is consumed as a git submodule; this ADR's design and
-  rationale are unchanged.
+  rationale are unchanged. ADR-0033 (Keep AI Instructions in One Size-Limited
+  File) has since merged the instruction files named below into
+  `AI_INSTRUCTIONS.md` and removed `.antigravityrules`.
 
 ## Context
 
