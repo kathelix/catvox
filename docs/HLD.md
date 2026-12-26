@@ -44,7 +44,7 @@ The MVP also supports on-demand creation of a funny shareable result video deriv
 ## 3. Core Strategic Priorities
 * **Resilient Infrastructure:** The system is built on Google Cloud Platform (GCP) using a "Phoenix" architecture - reproducible, secure, and tool-driven.
 * **User Experience:** Focus on "Glassmorphism" design, minimalist interactions, and high-performance video processing.
-* **Safe for All Ages:** CatVox is open to everyone, and many of its users may be children. It therefore protects every user as it would a child, without asking for ages: the most private settings by default, the least data that the feature needs, and results that suit all ages.
+* **Safe for Children:** Many of CatVox's users may be children, whatever minimum age the app launches with. It therefore protects every user as it would a child: the most private settings by default, the least data that the feature needs, and results that suit all ages.
 * **Memorable History:** The product should preserve emotionally valuable cat moments as durable, revisit-able memories rather than disposable one-time AI responses.
 * **Monetization:** A freemium model with server-enforced daily usage limits and a StoreKit 2-based Pro tier for unlimited use.
 
