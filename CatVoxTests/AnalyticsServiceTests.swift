@@ -34,6 +34,18 @@ final class AnalyticsServiceTests: XCTestCase {
         }
     }
 
+    func testPostHogConfigTurnsOffLocationLookup() throws {
+        let config = AnalyticsService.postHogConfig(
+            projectToken: "test-token",
+            host: try XCTUnwrap(URL(string: "https://posthog.invalid"))
+        )
+
+        XCTAssertTrue(
+            config.disableGeoIp,
+            "PostHog would store a location estimated from the IP address (TRD §6.6)"
+        )
+    }
+
     func testIssue37RequiredEventsRemainRegistered() {
         let eventNames = Set(AnalyticsService.Event.allCases.map(\.rawValue))
         let requiredEventNames: Set<String> = [
