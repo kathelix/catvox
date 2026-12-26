@@ -213,9 +213,17 @@ percentage. See ADR-0010 and ADR-0012.
 ### 6.1 Infrastructure as Code (Terraform)
 * **Provider:** Google Cloud Platform (GCP).
 * **GCP/Firebase Projects:** Each environment runs in its own GCP/Firebase project — the current roster is in §7.3 — and a project must never be deleted out from under a live environment. Region is `us-central1`; Firestore location is `nam5` (US multi-region). Each environment's identity lives in `config/environments/<env>.xcconfig`. See ADR-0017, ADR-0018, and `docs/archive/LEGACY_PRESPLIT_CLEANUP_REPORT_2026-05-16.md`.
-* **Terraform State:** Remote state is stored in a per-environment GCS bucket (`us-central1`, object versioning enabled) and is never stored locally or committed to source control. Each environment's bucket is `catvox-tf-state-<project-id>` with prefix `catvox/state` (see §7.3). The `Makefile` dynamically injects the backend configuration inline via `-backend-config` flags during `terraform init`, pulling bucket coordinates from the current environment's `xcconfig` file.
-* **Resource Scope:**
-    * **Project Services:** Enablement of `aiplatform`, `cloudfunctions`, `cloudbuild`, `run`, `eventarc`, `pubsub`, `firestore`, `storage`, `secretmanager`, `artifactregistry`, `firebase`, `firebaseextensions`, `firebaseappcheck`, `compute`, `monitoring`, `clouderrorreporting`, and `iam`.
+* **Terraform State:** Remote state is stored in a per-environment GCS bucket (`us-central1`, object versioning enabled) and is never committed to source control or kept locally. The one exception is the throwaway state that creates a new project, described below. Each environment's bucket is `catvox-tf-state-<project-id>`, and each Terraform root has its own prefix in it (see §7.2). The `Makefile` dynamically injects the backend configuration inline via `-backend-config` flags during `terraform init`, pulling bucket coordinates from the current environment's `xcconfig` file.
+* **Project Root (`terraform/project`):** Manages what must exist before the other roots can run. See ADR-0034.
+    * **Scope:** the GCP project (ID, display name, folder, billing account), the Terraform state bucket, and the `serviceusage`, `cloudresourcemanager` and `storage` APIs.
+    * **Creation:** while the state bucket does not exist, the root is applied with local state in a temporary folder, which is then deleted. Once the bucket exists, the root uses its state there and imports whatever exists but is not in that state. Running the same command again must recover from a run that stopped halfway. A failed lookup stops the run, and a project is created only with `CREATE_PROJECT=1`.
+    * **Protection:** Terraform must refuse to delete or replace the project and the state bucket. The root has no destroy target.
+    * **Guards:** its targets refuse the same mismatches as the other roots' targets (§7.3), and also another function region, because that is the state bucket's location.
+    * **Operator only:** no workflow plans or applies this root (§8.2). `make project-terraform-apply` shows the plan and asks before it changes anything. The environment's own project must not be used as the quota project.
+    * **Status:** `docs/MVP_BACKLOG.md` says which parts are built. Until then, `docs/CREATE_NEW_ENVIRONMENT.md` describes what the commands do today.
+* **Resource Scope of `terraform/core`:**
+    * **Project Services:** Enablement of `aiplatform`, `cloudfunctions`, `cloudbuild`, `run`, `eventarc`, `pubsub`, `firestore`, `secretmanager`, `artifactregistry`, `firebase`, `firebaseextensions`, `firebaseappcheck`, `compute`, `monitoring`, `clouderrorreporting`, `iam`, `iamcredentials`, `sts`, and `cloudbilling`. Each API is enabled by exactly one root.
+    * **Firebase:** adding Firebase to the project, the iOS app and App Check.
     * **Databases:** Explicit provisioning of a **Firestore instance** in `(default)` mode.
     * **Artifact Registry repository** for Cloud Functions (2nd Gen) build images.
     * **Service Accounts:** `catvox-backend-sa` (Cloud Functions runtime) and `catvox-ci-sa` (Terraform CI / GitHub Actions) — see §6.3 for roles.
@@ -242,7 +250,9 @@ percentage. See ADR-0010 and ADR-0012.
     * `roles/resourcemanager.projectIamAdmin` — read and write project-level IAM bindings.
     * `roles/iam.serviceAccountAdmin` — set IAM policies on individual service accounts (`google_service_account_iam_member` resources); intentionally excluded from `roles/editor`.
     * `roles/secretmanager.secretAccessor` — read secret versions during `terraform plan/apply`; intentionally excluded from `roles/editor`.
-    * `roles/storage.objectAdmin` (state bucket only) — read/write Terraform state. Managed by Terraform (`google_storage_bucket_iam_member.ci_sa_state_bucket_admin`); the bucket itself is outside IaC scope.
+    * `roles/storage.objectAdmin` (state bucket only) — read/write Terraform state. Managed by Terraform (`google_storage_bucket_iam_member.ci_sa_state_bucket_admin`); the project root owns the bucket itself (§6.1).
+* **Functions build identity:** Cloud Functions builds run as the Compute Engine default service account. `terraform/core` grants it read and write access to the Functions source bucket (`gcf-v2-sources-<project-number>-<region>`) through a project-level role with an IAM condition on that bucket's name. Cloud Functions creates and configures the bucket; Terraform and the scripts must not create it. See ADR-0034.
+* **Operator access:** Creating an environment's project needs `roles/resourcemanager.projectCreator` on the CatVox folder and `roles/billing.user` on the billing account. Only the operator has them. `catvox-ci-sa` must not hold any role on the folder, the organization or the billing account.
 
 ### 6.4 Data Lifecycle & Persistence
 * **Google Cloud Storage (GCS):**
@@ -349,7 +359,7 @@ Each environment owns its own:
 * backend endpoints (the deployed Cloud Functions hosts)
 * PostHog project/token — analytics isolation maps 1:1 to environments (see §6.6, ADR-0019, ADR-0020)
 * GitHub Environment secret set
-* Terraform state — a per-environment GCS bucket shared by the GCP root (prefix `catvox/state`) and the PostHog root (prefix `posthog/state`); see §6.1, ADR-0020
+* Terraform state — a per-environment GCS bucket shared by the project root (prefix `project/state`), the GCP root (prefix `catvox/state`) and the PostHog root (prefix `posthog/state`); see §6.1, ADR-0020, ADR-0034
 
 Per-environment conventions:
 
@@ -359,7 +369,7 @@ Per-environment conventions:
 
 ### 7.3 Current Environments
 
-`CATVOX_ENVIRONMENT_PROTECTED` (`true`/`false`) is the single config switch that classifies an environment's security tier (ADR-0026): a **mutable** environment keeps the developer path frictionless, a **protected** environment is secure-by-default. Everything that acts on the tier reads it from the xcconfig through `scripts/lib/read-environment-tier.sh`, never from the Makefile's cached values, and Terraform receives it as `environment_protected`, which has no default. An environment whose tier is not certain cannot be created or destroyed, no Functions can be deployed to it, and neither of its Terraform roots can be initialized, planned, or applied through `make`: the key must be assigned exactly once, `true` or `false`, and a value in the shell or on the `make` command line must not contradict it. The tier covers only the environment name, project ID, and state bucket in the same xcconfig, so a command that acts on the tier also refuses any other value for those three. `make functions-deploy`, `make functions-integration`, and `make ios-validate-env-config` act on the project rather than the tier, and make the same check. `make environment-doctor` only reads, and reports on whichever project it is given. `make smoke` and the structural and release-safety validators do not refuse another project ID or state bucket: they ignore it and use the ones in the xcconfig. Both Terraform roots use that one bucket.
+`CATVOX_ENVIRONMENT_PROTECTED` (`true`/`false`) is the single config switch that classifies an environment's security tier (ADR-0026): a **mutable** environment keeps the developer path frictionless, a **protected** environment is secure-by-default. Everything that acts on the tier reads it from the xcconfig through `scripts/lib/read-environment-tier.sh`, never from the Makefile's cached values, and Terraform receives it as `environment_protected`, which has no default. An environment whose tier is not certain cannot be created or destroyed, no Functions can be deployed to it, and none of its Terraform roots can be initialized, planned, or applied through `make`: the key must be assigned exactly once, `true` or `false`, and a value in the shell or on the `make` command line must not contradict it. The tier covers only the environment name, project ID, and state bucket in the same xcconfig, so a command that acts on the tier also refuses any other value for those three. `make functions-deploy`, `make functions-integration`, and `make ios-validate-env-config` act on the project rather than the tier, and make the same check. `make environment-doctor` only reads, and reports on whichever project it is given. `make smoke` and the structural and release-safety validators do not refuse another project ID or state bucket: they ignore it and use the ones in the xcconfig. All Terraform roots use that one bucket.
 
 Terraform itself uses the backend its root was last initialized with, whatever values it is given. So the recorded backend is checked against that bucket and the root's own state prefix (`scripts/lib/require-terraform-backend.mjs`):
 
@@ -409,9 +419,9 @@ Committed `config/environments/<environment>.xcconfig` files are the source of t
 * **Terraform / CLI:** the Makefile derives `CATVOX_ENV_CONFIG` and the Terraform tfvars basename from `CATVOX_ENVIRONMENT`, then passes non-secret foundation values as `TF_VAR_*` and inline `-backend-config` arguments; Terraform targets reject a tfvars basename that does not match `CATVOX_ENVIRONMENT`.
 * **URL convention:** keys ending in `_HOST` or `_HOST_NAME` store hostnames only; `https://` URLs are composed at the `Info.plist` and Makefile boundaries.
 
-Foundation values sourced from xcconfig include `CATVOX_PROJECT_ID`, `CATVOX_GCP_CI_SERVICE_ACCOUNT`, `CATVOX_GCP_WIF_PROVIDER`, `CATVOX_FUNCTION_REGION`, `CATVOX_FIRESTORE_LOCATION`, `CATVOX_TF_STATE_BUCKET`, `CATVOX_IOS_BUNDLE_ID`, the `CATVOX_FIREBASE_*` identifiers, and `CATVOX_MANAGE_GCF_SOURCES_BUCKET_IAM`. Committed boolean values use lowercase `true`/`false` only.
+Foundation values sourced from xcconfig include `CATVOX_PROJECT_ID`, `CATVOX_GCP_CI_SERVICE_ACCOUNT`, `CATVOX_GCP_WIF_PROVIDER`, `CATVOX_FUNCTION_REGION`, `CATVOX_FIRESTORE_LOCATION`, `CATVOX_TF_STATE_BUCKET`, `CATVOX_IOS_BUNDLE_ID`, and the `CATVOX_FIREBASE_*` identifiers. Committed boolean values use lowercase `true`/`false` only.
 
-The secret/non-secret split: GitHub Environment secrets and ignored `terraform/core/env/<environment>.tfvars` files hold only true secrets or deliberately private values — `POSTHOG_API_KEY`, the App Check debug token, and `alert_email`. Everything else is committed non-secret config. See ADR-0021 and ADR-0022.
+The secret/non-secret split: GitHub Environment secrets and ignored `terraform/core/env/<environment>.tfvars` files hold only true secrets or deliberately private values — `POSTHOG_API_KEY`, the App Check debug token, and `alert_email`. The folder ID and the billing account ID are kept private in the same way, in the ignored `terraform/project/env/<environment>.tfvars`. Everything else is committed non-secret config. See ADR-0021 and ADR-0022.
 
 ### 7.5 WIF Trust Scoping
 
@@ -434,11 +444,12 @@ Creating an environment touches only these per-environment files and resources:
 * `config/environments/<environment>.xcconfig` — committed, non-secret
 * `CatVox/Resources/Firebase/GoogleService-Info-<environment>.plist` — committed after validation
 * `terraform/core/env/<environment>.tfvars` — ignored, secrets-only (commit only the `.example`)
+* `terraform/project/env/<environment>.tfvars` — ignored, the folder ID and the billing account ID (commit only the `.example`)
 * a `<environment>` GitHub Environment — secrets only
 
 No `.tf`, Swift, script, Makefile, or workflow file changes are needed; the plist and tfvars are per-environment instances of existing templates.
 
-Removing an environment (`make environment-destroy`, which keeps the GCP project) removes the Terraform-managed resources, the PostHog Terraform resources, the script-created Terraform-state and Cloud Functions source buckets, and the `<environment>` GitHub Environment; the committed xcconfig and plist are repository artifacts the operator deletes in a normal commit. Step-by-step procedures — creation, the protected-environment operator checklist, and teardown — live in `docs/CREATE_NEW_ENVIRONMENT.md`.
+Removing an environment (`make environment-destroy`) removes the resources of `terraform/core` and `terraform/posthog`, the Cloud Functions source bucket, and the `<environment>` GitHub Environment. It keeps what the project root manages: the GCP project, its billing link and the Terraform state bucket (ADR-0034). So it can always be run again. The committed xcconfig and plist are repository artifacts the operator deletes in a normal commit. Step-by-step procedures — creation, the protected-environment operator checklist, and teardown — live in `docs/CREATE_NEW_ENVIRONMENT.md`.
 
 ---
 
@@ -486,6 +497,8 @@ GitHub Actions may call Makefile targets for the command body, but workflow YAML
 * **Variables:** The workflow reads `config/environments/<environment>.xcconfig` before WIF authentication, then the Makefile passes non-secret GCP/Firebase foundation values to Terraform as `TF_VAR_*` values (see §7.4 for the parameterization model). Environment-scoped GitHub secrets supply only `TF_VAR_app_check_debug_token` and `TF_VAR_alert_email`. Local ignored `terraform/core/env/<environment>.tfvars` files should contain only `app_check_debug_token` and `alert_email`.
 * **Local apply guard:** Developers must run `make terraform-plan` before review, and local `make terraform-apply` refuses to run unless invoked as `make terraform-apply CONFIRM=apply`. The target still uses Terraform's interactive apply prompt.
 
+* **Project root:** CI never plans or applies `terraform/project`, and no workflow signs in to Google Cloud for it. CI only checks its format, validates it and runs its tests with mocked providers. See §6.1 and ADR-0034.
+
 ### 8.3 Firebase Cloud Functions Pipeline
 * **Trigger:** Push or pull request targeting `main` when files under `functions/`, `firebase.json`, `docs/systemInstruction.md`, the repository `Makefile`, or the workflow file itself change. `docs/systemInstruction.md` is included because it is copied into the deployment artifact at build time — a prompt-only change must trigger a redeploy. (See ADR-0008 and ADR-0010.)
 * **Authentication:** Same WIF setup as the Terraform pipeline. Workflows read the selected xcconfig before authentication and pass `CATVOX_GCP_WIF_PROVIDER` and `CATVOX_GCP_CI_SERVICE_ACCOUNT` to `google-github-actions/auth`.
@@ -510,7 +523,7 @@ Active Dev uses the GitHub Environment named `dev` with:
 
 ### 8.5 Environment Creation Runbook
 
-Use `docs/CREATE_NEW_ENVIRONMENT.md` and `make environment-create` when creating a new GCP/Firebase environment or when reconstructing an environment after a full destroy. The runbook covers project creation, required billing link, Firebase enablement, Terraform state bootstrap, Functions source bucket bootstrap, Terraform init/plan/apply, Firebase plist export, Functions deploy, GitHub Environment secrets, validation, and legacy pre-split cleanup. See §7.8 for the environment lifecycle contract — the files create and destroy touch, and the guarantee that neither requires a source-code change.
+Use `docs/CREATE_NEW_ENVIRONMENT.md` when creating a new GCP/Firebase environment or when reconstructing an environment after a full destroy. Creation takes two commands: `make project-terraform-apply` creates the project, its billing link and the state bucket, and `make environment-create` builds inside that project. `make environment-create` must stop before any change if the project is not active, has no billing or has no state bucket. The runbook covers both, plus Terraform init/plan/apply, Firebase plist export, Functions deploy, GitHub Environment secrets, validation, and legacy pre-split cleanup. See §7.8 for the environment lifecycle contract — the files create and destroy touch, and the guarantee that neither requires a source-code change.
 
 ---
 

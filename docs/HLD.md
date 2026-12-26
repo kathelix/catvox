@@ -79,7 +79,8 @@ The MVP also supports on-demand creation of a funny shareable result video deriv
 * Client-side validation improves UX and is the primary MVP enforcement point for duration/format eligibility, while the backend remains authoritative for server-side guardrails such as quota and upload file size.
 
 ## 6. Infrastructure Model
-* CatVox runs on GCP and is provisioned with Terraform.
+* CatVox runs on GCP and is provisioned with Terraform. That includes each environment's own project, billing link and state bucket.
+* Only an operator creates projects and links billing. CI works inside an existing project and has no rights on the folder or the billing account. See ADR-0034.
 * The infrastructure model is intended to be reproducible and rebuildable.
 * The project uses three distinct CI/CD pipelines: iOS build validation, infrastructure delivery, and backend function delivery.
 * CI/CD authentication uses keyless GitHub Actions federation.
