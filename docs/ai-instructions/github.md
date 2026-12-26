@@ -55,6 +55,6 @@ When Ivan asks you to watch a PR until its reviews converge:
 
 ## After a merge
 
-1. Check that the linked issues closed, and tick what the PR delivered. Name any manual step still open, so it isn't lost.
-2. Watch the runs on `main`.
+1. Check that the linked issues closed. Name any manual step still open, so it isn't lost.
+2. Watch the runs on `main`. When they have passed, tick what the PR delivered in the parent issue.
 3. Update the local checkout: `git switch main`, `git pull --ff-only`, `git branch -D <branch>`. If the pull fails, stop and tell Ivan. Leave the remote branch unless he asks.

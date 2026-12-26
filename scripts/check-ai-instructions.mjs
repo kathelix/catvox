@@ -7,15 +7,19 @@
 //   - the four roles are defined
 //   - every topic file is linked from AI_INSTRUCTIONS.md, and every relative link
 //     and heading anchor in these files works
+//   - these files contain no HTML comment and no link form that this small reader
+//     can't check, so nothing can pass by being hidden from it
+//   - .codex/AGENTS.md exists, because tools/ai-loop stops without it
 //
 // Usage: node scripts/check-ai-instructions.mjs [repository root]
-import { existsSync, lstatSync, readFileSync, readdirSync, readlinkSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readdirSync, readlinkSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const CORE_FILE = 'AI_INSTRUCTIONS.md';
 export const TOPIC_DIR = 'docs/ai-instructions';
 export const SYMLINKS = ['CLAUDE.md', 'AGENTS.md'];
+export const AI_LOOP_FILE = '.codex/AGENTS.md';
 export const ROLES = ['Architect', 'Project Manager', 'Implementer', 'Reviewer'];
 export const CORE_LIMIT_BYTES = 32 * 1024;
 export const TOTAL_LIMIT_BYTES = 128 * 1024;
@@ -63,9 +67,32 @@ export function anchors(markdown) {
   );
 }
 
-function links(markdown) {
-  const text = withoutFences(markdown).replace(/\]\(/g, '\u0000(').replace(/`[^`\n]*`/g, '');
-  return [...text.matchAll(/\u0000\(([^)\s]+)\)/g)].map((m) => m[1]);
+function withoutCode(markdown) {
+  return withoutFences(markdown).replace(/(`+)(?!`)[^\n]*?(?<!`)\1(?!`)/g, '');
+}
+
+// An inline link's `](target)` or `](target "title")`.
+const INLINE_LINK = /\]\(\s*(?:<([^<>\n]+)>|([^\s()<>]+))(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\s*\)/y;
+
+// Reads the inline links, and names every form it can't read instead of
+// skipping it. (markdownlint already refuses raw HTML such as `<a href>`.)
+function readLinks(markdown) {
+  const text = withoutCode(markdown);
+  const targets = [];
+  const unsupported = [];
+  if (text.includes('<!--')) {
+    unsupported.push('has an HTML comment, which hides text from readers but not from every agent. Remove it.');
+  }
+  for (const [, label] of text.matchAll(/^\s*\[([^\]\n]+)\]:/gm)) {
+    unsupported.push(`defines the reference link [${label}]. Write the link inline: [text](target).`);
+  }
+  for (const { index } of text.matchAll(/\]\(/g)) {
+    INLINE_LINK.lastIndex = index;
+    const match = INLINE_LINK.exec(text);
+    if (match) targets.push(match[1] ?? match[2]);
+    else unsupported.push(`has a link that this check can't read: ${text.slice(index, index + 60).split('\n')[0]}`);
+  }
+  return { targets, unsupported };
 }
 
 // Returns a list of problems; an empty list means everything is fine.
@@ -83,6 +110,10 @@ export function checkAiInstructions(root) {
     } else if (readlinkSync(join(root, name)) !== CORE_FILE) {
       problems.push(`${name} points to ${readlinkSync(join(root, name))}, not to ${CORE_FILE}.`);
     }
+  }
+
+  if (!statSync(join(root, AI_LOOP_FILE), { throwIfNoEntry: false })?.isFile()) {
+    problems.push(`${AI_LOOP_FILE} is missing. tools/ai-loop stops without it, so keep the pointer file.`);
   }
 
   const topicDir = join(root, TOPIC_DIR);
@@ -116,7 +147,9 @@ export function checkAiInstructions(root) {
   const linkedFromCore = new Set();
   for (const path of [corePath, ...topicFiles]) {
     const name = relative(root, path);
-    for (const link of links(readFileSync(path, 'utf8'))) {
+    const { targets, unsupported } = readLinks(readFileSync(path, 'utf8'));
+    for (const reason of unsupported) problems.push(`${name} ${reason}`);
+    for (const link of targets) {
       if (/^[a-z][a-z0-9+.-]*:/i.test(link)) continue;
       const [file, anchor] = link.split('#');
       const target = file ? resolve(dirname(path), decodeURIComponent(file)) : path;

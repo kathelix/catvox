@@ -34,14 +34,17 @@ function fixture(t, change = () => {}) {
   const root = mkdtempSync(join(tmpdir(), 'ai-instructions-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(join(root, 'docs', 'ai-instructions'), { recursive: true });
+  mkdirSync(join(root, '.codex'));
   const files = {
     core: join(root, 'AI_INSTRUCTIONS.md'),
     topic: join(root, 'docs', 'ai-instructions', 'ios.md'),
     claude: join(root, 'CLAUDE.md'),
     agents: join(root, 'AGENTS.md'),
+    codex: join(root, '.codex', 'AGENTS.md'),
   };
   writeFileSync(files.core, CORE);
   writeFileSync(files.topic, TOPIC);
+  writeFileSync(files.codex, '# Codex\n');
   symlinkSync('AI_INSTRUCTIONS.md', files.claude);
   symlinkSync('AI_INSTRUCTIONS.md', files.agents);
   change(files, root);
@@ -135,6 +138,40 @@ test('links with code in their text are checked; code and web links are not', (t
     checkAiInstructions(fixture(t, ({ core }) => writeFileSync(core, CORE + ignored))),
     []
   );
+});
+
+test('a titled link is checked like any other', (t) => {
+  for (const link of ['[x](docs/none.md "More")', "[x](docs/none.md 'More')", '[x](<docs/none.md>)']) {
+    const root = fixture(t, ({ core }) => writeFileSync(core, `${CORE}${link}\n`));
+    assertOnlyProblem(root, /links to docs\/none\.md, which does not exist/);
+  }
+  const good = '[x](docs/ai-instructions/ios.md#build-and-test "More")\n';
+  assert.deepEqual(checkAiInstructions(fixture(t, ({ core }) => writeFileSync(core, CORE + good))), []);
+});
+
+test('link forms that the check cannot read are refused, in the core and in topic files', (t) => {
+  const reference = '[x][ref]\n\n[ref]: docs/ai-instructions/ios.md#none\n';
+  const core = fixture(t, (files) => writeFileSync(files.core, CORE + reference));
+  assertOnlyProblem(core, /AI_INSTRUCTIONS\.md defines the reference link \[ref\]/);
+  const topic = fixture(t, (files) => writeFileSync(files.topic, TOPIC + reference));
+  assertOnlyProblem(topic, /ios\.md defines the reference link \[ref\]/);
+  for (const link of ['[x](none(1).md)', '[x]()', '[x](none.md (More))']) {
+    const root = fixture(t, (files) => writeFileSync(files.core, `${CORE}${link}\n`));
+    assertOnlyProblem(root, /has a link that this check can't read: \]\(/);
+  }
+});
+
+test('HTML comments cannot hide a role or a link', (t) => {
+  const role = CORE.replace('### Reviewer\n', '<!--\n### Reviewer\n-->\n');
+  assertOnlyProblem(fixture(t, ({ core }) => writeFileSync(core, role)), /has an HTML comment/);
+  const link = CORE.replace(/^See .*$/m, '<!-- $& -->');
+  assertOnlyProblem(fixture(t, ({ core }) => writeFileSync(core, link)), /has an HTML comment/);
+  const code = 'Use `<!-- x -->` or ``a ` <!-- b``.\n\n```html\n<!-- x -->\n[ref]: none.md\n```\n';
+  assert.deepEqual(checkAiInstructions(fixture(t, ({ core }) => writeFileSync(core, CORE + code))), []);
+});
+
+test('the pointer file that ai-loop needs must stay', (t) => {
+  assertOnlyProblem(fixture(t, ({ codex }) => rmSync(codex)), /\.codex\/AGENTS\.md is missing/);
 });
 
 test('a topic file that the core does not link is refused', (t) => {

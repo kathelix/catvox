@@ -2,6 +2,8 @@
 
 Detail for the Reviewer role in [`AI_INSTRUCTIONS.md`](../../AI_INSTRUCTIONS.md).
 
+"Before you start" and "Posting it" are for reviews on GitHub. Inside the local loop, follow [ai-loop](../../AI_INSTRUCTIONS.md#ai-loop) for both: its commits aren't on GitHub yet, and its findings go into the loop's log.
+
 ## Before you start
 
 - Make sure you are looking at the PR's real head. Run `git fetch origin <branch>` and compare local `HEAD` with the PR's `headRefOid`. If they match and the tree is clean, go on. If not, review `origin/<branch>` or `git show <headRefOid>`. Don't reset a tree that may hold someone's work.

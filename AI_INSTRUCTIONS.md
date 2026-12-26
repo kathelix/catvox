@@ -44,7 +44,7 @@ There are four roles: Architect, Project Manager, Implementer and Reviewer. Clau
 - Read the live state from GitHub before you report it. Never report from memory or from an old summary.
 - Keep milestones honest. v1.0 is the public beta and stays lean, v1.1 takes small fixes and cleanup, and v2.0 takes larger work that can wait. The dates are rough targets, not deadlines.
 - Before you propose a merge order, know what each merge deploys ([What runs when](docs/ai-instructions/ci.md#what-runs-when)).
-- After a merge, check that the issues closed, tick what was delivered, and name any manual step that is still open.
+- After a merge, check that the issues closed, and name any manual step that is still open. Tick what was delivered once the runs on `main` have passed.
 - Keep Ivan's open decisions and manual steps in one short list.
 
 **Never** writes code or changes a design. If the plan needs either, hand it to the Implementer or the Architect.
@@ -140,7 +140,7 @@ Every PR ends with one before merge, without being asked: what worked, what didn
 
 ## Code Review Rules
 
-These apply to every review, automated ones included. The detail is in [`review.md`](docs/ai-instructions/review.md).
+These apply to every review, automated ones included. The detail is in [`review.md`](docs/ai-instructions/review.md). A review inside the local loop takes its commit and its place for findings from [ai-loop](#ai-loop) instead.
 
 - Review the PR's real head commit, and look past the diff at the code and configuration it affects.
 - Say first whether the PR is the right size for what it claims.
@@ -246,13 +246,19 @@ Everything above applies to both tools. Only these points differ.
 
 ### ai-loop
 
-This local loop starts Codex as the developer and Claude Code as the reviewer. Inside a loop run, act as Implementer or Reviewer to match. The loop's setup and commands are in `tools/ai-loop/README.md`; clone with `--recurse-submodules` or run `make setup-local-ai-loop`.
+This local loop starts Codex as the developer and Claude Code as the reviewer. Inside a loop run, act as Implementer or Reviewer to match, and follow the prompt that the loop gives you.
+
+- The agents' commits stay local until the loop ends, so GitHub shows an older state. Don't compare with the PR's head or review it.
+- As Reviewer, check that local `HEAD` is the prompt's "Dispatch HEAD SHA", and review the diff range it names. If they differ, stop and report it.
+- Write each round as an event at the end of the loop's log in `docs/ai-loop/`, and commit it with `[ai-loop]` in the subject. Don't post rounds on the PR (ADR-0023).
+
+The loop's setup and commands are in `tools/ai-loop/README.md`; clone with `--recurse-submodules` or run `make setup-local-ai-loop`.
 
 ## Maintaining these instructions
 
 - `AI_INSTRUCTIONS.md` stays under **32 KB** (32,768 bytes). By default Codex silently drops everything beyond that.
 - This file and `docs/ai-instructions/*.md` together stay under **128 KB** (131,072 bytes).
-- `node scripts/check-ai-instructions.mjs` checks both limits, the two symlinks, the four roles and every link. The Markdown workflow runs it on each PR.
+- `node scripts/check-ai-instructions.mjs` checks both limits, the two symlinks, the four roles and every link. It refuses HTML comments and reference-style links, so write links inline. The Markdown workflow runs it on each PR.
 - When you hit a limit, merge, shorten or delete rules. Never raise a limit to make room; that is Ivan's decision.
 - Say each thing once. If TRD, an ADR or a runbook already covers it, link to it.
 - Write rules that any agent can follow. Put a tool's quirk under [Tool notes](#tool-notes), and only if it can't be said for both.
