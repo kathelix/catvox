@@ -24,11 +24,14 @@
 # them), and a GitHub repository whose environments can be listed (gh answers a
 # missing repository and a missing environment with the same 404, so step 5 could
 # not tell them apart). Found out later, each would leave something behind once
-# step 6 has deleted the state a re-run needs. This does not prove that the region
-# and the repository are this environment's. With a wrong region, or another
-# repository this account can see, step 4 or 5 acts on the wrong target: it deletes
-# that region's sources bucket, or that repository's GitHub Environment of the same
-# name, if there is one. This environment's own stays behind, and the run succeeds.
+# step 6 has deleted the state a re-run needs.
+#   The region must be the one in the xcconfig, assigned there exactly once: the
+#   shell and the make command line override that file, and step 4 would delete
+#   another region's sources bucket and leave this environment's own behind. This
+#   does not look up where the functions were really deployed.
+#   The repository is only proved to exist. With another one that this account can
+#   see, step 5 deletes that repository's GitHub Environment of the same name, if
+#   there is one. This environment's own stays behind, and the run succeeds.
 #
 # Order matters and is load-bearing:
 #   1. empty the force_destroy=false raw-videos bucket so Terraform can delete it;
@@ -57,6 +60,9 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 cd "${REPO_ROOT}"
+
+# shellcheck source=scripts/lib/xcconfig-validate.sh
+. scripts/lib/xcconfig-validate.sh
 
 ENVIRONMENT="${CATVOX_ENVIRONMENT:?CATVOX_ENVIRONMENT is required}"
 PROJECT_ID="${CATVOX_PROJECT_ID:?CATVOX_PROJECT_ID is required}"
@@ -103,8 +109,8 @@ echo
 
 # What later steps rely on (see the header). The lookups are read-only, and their
 # stderr is left alone, so gcloud's and gh's own errors reach the operator.
-if [[ -z "$REGION" ]]; then
-  echo "ERROR: CATVOX_FUNCTION_REGION is required to find the Functions sources bucket; aborting before any change" >&2
+if ! xcconfig_require_value "$ENV_CONFIG" CATVOX_FUNCTION_REGION "$REGION"; then
+  echo "ERROR: the Functions sources bucket is named after the region (see the error above); aborting before any change" >&2
   exit 1
 fi
 if ! PROJECT_NUMBER="$(gcloud projects describe "$PROJECT_ID" --format='value(projectNumber)')"; then
