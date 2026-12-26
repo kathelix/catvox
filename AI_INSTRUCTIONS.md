@@ -198,6 +198,7 @@ Open the topic file before you work in its area.
 - Judge an upgrade by CatVox's own work, not by vendor benchmarks.
 - Compare lockfiles by package. The version label can hide a major change.
 - Test a "blocked by upstream" reason again before you rely on it (PR #132).
+- When a live check passes because something is absent, show that it could have appeared (PR #250).
 
 ### Product features: [`product-features.md`](docs/ai-instructions/product-features.md)
 

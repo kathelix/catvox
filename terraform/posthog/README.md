@@ -66,9 +66,11 @@ insights.
 
 The IP setting (`posthog_project_settings.this`) turns on PostHog's
 **Discard client IP data** (`anonymize_ips = true`), so the project stores no
-IP addresses. GeoIP runs first, so events still carry an approximate location
-(city, region, country). It needs provider 1.0.20 or later; the lock pins
-1.0.28. Every other project setting stays at PostHog's default. The insights:
+IP addresses. It does not stop PostHog's GeoIP step, which runs first and would
+store a location (city, region, country). The app turns that step off for its
+events with the SDK's `disableGeoIp` option (TRD §6.6). The IP setting needs
+provider 1.0.20 or later; the lock pins 1.0.28. Every other project setting
+stays at PostHog's default. The insights:
 
 - scan conversion:
   `scan_source_chosen -> video_validation_passed -> analysis_completed`

@@ -66,11 +66,12 @@ resource "posthog_project" "this" {
 }
 
 # Discard each event's client IP address at ingestion (PostHog's "Discard
-# client IP data"). GeoIP enrichment runs first, so events keep an approximate
-# location (city, region, country) while PostHog stores no IP addresses — the
-# promise the privacy policy makes. Settings this resource omits stay at
-# PostHog's defaults. Destroying it only stops Terraform managing the setting;
-# it does not switch IP discarding back off.
+# client IP data"), so PostHog stores no IP addresses — the promise the privacy
+# policy makes. This does not stop PostHog's GeoIP step, which runs first and
+# would store a location: the app turns that off with the SDK's `disableGeoIp`
+# option (TRD §6.6). Settings this resource omits stay at PostHog's defaults.
+# Destroying it only stops Terraform managing the setting; it does not switch
+# IP discarding back off.
 resource "posthog_project_settings" "this" {
   project_id    = posthog_project.this.id
   anonymize_ips = true

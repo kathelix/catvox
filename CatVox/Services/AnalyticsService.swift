@@ -52,9 +52,21 @@ enum AnalyticsService {
             return
         }
 
+        PostHogSDK.shared.setup(
+            postHogConfig(projectToken: projectToken, host: configuration.postHogHost)
+        )
+        PostHogSDK.shared.identify(
+            UserIdentityStore.userID,
+            userPropertiesSetOnce: ["catvox_install_id": UserIdentityStore.userID]
+        )
+
+        isConfigured = true
+    }
+
+    static func postHogConfig(projectToken: String, host: URL) -> PostHogConfig {
         let config = PostHogConfig(
             projectToken: projectToken,
-            host: configuration.postHogHost.absoluteString
+            host: host.absoluteString
         )
         config.captureApplicationLifecycleEvents = false
         config.captureScreenViews = false
@@ -67,14 +79,10 @@ enum AnalyticsService {
         config.sessionReplay = false
         config.surveys = false
         config.errorTrackingConfig.autoCapture = false
-
-        PostHogSDK.shared.setup(config)
-        PostHogSDK.shared.identify(
-            UserIdentityStore.userID,
-            userPropertiesSetOnce: ["catvox_install_id": UserIdentityStore.userID]
-        )
-
-        isConfigured = true
+        // CatVox collects no location (TRD §6.6). Without this, PostHog estimates
+        // one from the IP address and stores it on the event and the profile.
+        config.disableGeoIp = true
+        return config
     }
 
     static func capture(_ event: Event, properties: [String: Any] = [:]) {
